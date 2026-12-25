@@ -1,0 +1,6 @@
+{
+  "name": "离线线程示例",
+  "version": "0.1.0",
+  "description": "无需网络、API Key 或外接硬件的触摸控制面板示例",
+  "entry": "main.py"
+}

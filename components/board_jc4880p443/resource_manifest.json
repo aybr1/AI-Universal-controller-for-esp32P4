@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "board": "JC4880P443C_I_W",
+  "hardware_revision": "V3",
+  "status": "hardware-bring-up",
+  "resources": [
+    {"name": "lcd", "kind": "mipi-dsi", "owner": "system", "pins": [5, 23], "note": "ST7701S reset and backlight; DSI lanes are dedicated"},
+    {"name": "system-i2c", "kind": "i2c", "owner": "system", "controller": 1, "pins": [7, 8], "devices": ["GT911", "ES8311"]},
+    {"name": "touch", "kind": "touch", "owner": "system", "pins": [21, 22], "driver": "GT911"},
+    {"name": "audio", "kind": "i2s", "owner": "system", "pins": [9, 10, 11, 12, 13, 48], "driver": "ES8311"},
+    {"name": "sd", "kind": "sdmmc", "owner": "system", "slot": 0, "pins": [39, 40, 41, 42, 43, 44], "width": 4},
+    {"name": "c6-hosted", "kind": "sdio", "owner": "system", "slot": 1, "pins": [14, 15, 16, 17, 18, 19, 54]},
+    {"name": "rs485", "kind": "uart", "owner": "conditional", "pins": [26, 27], "note": "Requires board-level DE/receive-enable verification before opening"},
+    {"name": "boot", "kind": "button", "owner": "system", "pins": [35]},
+    {"name": "development-gpio", "kind": "gpio", "owner": "conditional", "pins": [2, 3], "note": "Runtime development policy only; external connector and electrical feedback are not yet acceptance-tested"}
+  ],
+  "default_gpio_stop_state": "input",
+  "credentials": {
+    "path": "/sdcard/system/config/credentials.json",
+    "agent_read": false,
+    "micropython_read": false,
+    "export": false
+  }
+}

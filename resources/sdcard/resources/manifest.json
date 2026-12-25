@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "resource_version": "0.1.0-dev",
+  "minimum_firmware": "0.1.0-dev",
+  "boards": ["JC4880P443C_I_W-V3"],
+  "required": [
+    "resources/manifest.json",
+    "resources/LICENSES.md",
+    "workspaces/offline_demo/project/main.py"
+  ],
+  "optional": [
+    "resources/config/credentials.example.json",
+    "resources/config/wifi.example.json"
+  ],
+  "font": {
+    "name": "Source Han Sans SC 16 CJK",
+    "location": "firmware-fallback",
+    "license": "SIL-OFL-1.1"
+  },
+  "integrity": "Compare files with the release SHA256SUMS file; never overwrite workspaces during resource upgrades."
+}
