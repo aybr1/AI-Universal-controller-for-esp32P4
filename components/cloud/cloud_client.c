@@ -120,6 +120,10 @@ static void stream_delta(response_t *response, cJSON *root)
 {
     cJSON *choices = cJSON_GetObjectItemCaseSensitive(root, "choices");
     cJSON *delta = cJSON_GetObjectItemCaseSensitive(cJSON_GetArrayItem(choices, 0), "delta");
+    const char *reasoning = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(delta, "reasoning_content"));
+    if (reasoning && *reasoning && response->callback) {
+        response->callback(reasoning, response->callback_data);
+    }
     const char *content = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(delta, "content"));
     if (content && *content) {
         size_t len = strlen(content);

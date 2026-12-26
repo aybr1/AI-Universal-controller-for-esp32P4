@@ -112,6 +112,8 @@ static void handle_command(char *line)
         ret = workspace_activate(argument);
     } else if (!strcmp(line, "CREATE_PROJECT")) {
         ret = workspace_create(argument);
+    } else if (!strcmp(line, "COPY_WORKSPACE")) {
+        ret = workspace_copy(argument);
     } else if (!strcmp(line, "DELETE_PROJECT")) {
         ret = workspace_delete(argument);
     } else if (!strcmp(line, "WRITE_FILE")) {
@@ -159,6 +161,15 @@ static void handle_command(char *line)
             ESP_LOGI(TAG, "SESSIONS_CURRENT %s HISTORY_BYTES %u\n%s", agent_session_id(),
                      history ? (unsigned)strlen(history) : 0, sessions);
             free(history);
+        }
+    } else if (!strcmp(line, "SESSION_HISTORY")) {
+        char *history = agent_history_text();
+        if (!history) {
+            ret = ESP_ERR_NO_MEM;
+        } else {
+            ESP_LOGI(TAG, "SESSION_HISTORY_BEGIN\n%s\nSESSION_HISTORY_END", history);
+            free(history);
+            ret = ESP_OK;
         }
     } else if (!strcmp(line, "AGENT_MODE")) {
         ret = agent_set_mode(atoi(argument));
@@ -278,6 +289,13 @@ static void handle_command(char *line)
         ret = workspace_snapshot_create("usb-test");
     } else if (!strcmp(line, "RESTORE")) {
         ret = workspace_snapshot_restore(argument[0] ? argument : "usb-test");
+    } else if (!strcmp(line, "WORKSPACE_ORDER")) {
+        char list[4096];
+        ret = workspace_list_ordered(list, sizeof(list), atoi(argument));
+        if (ret == ESP_OK) {
+            ESP_LOGI(TAG, "WORKSPACE_ORDER\n%sWORKSPACE_ORDER OK", list);
+        }
+        return;
     } else if (!strcmp(line, "ORDER_STATUS")) {
         uint64_t created = 0;
         uint64_t modified = 0;

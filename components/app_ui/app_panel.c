@@ -19,6 +19,7 @@ typedef struct {
 } panel_event_t;
 
 static lv_obj_t *s_screen;
+static lv_obj_t *s_return_screen;
 static lv_obj_t *s_content;
 static lv_obj_t *s_keyboard;
 static lv_obj_t *s_widgets[PANEL_WIDGET_LIMIT];
@@ -49,10 +50,19 @@ static void queue_event(int id, int value)
 
 static void panel_system_event(lv_event_t *event)
 {
-    if ((uintptr_t)lv_event_get_user_data(event) == 1) {
+    uintptr_t action = (uintptr_t)lv_event_get_user_data(event);
+    if (action == 1) {
         controller_runtime_request_stop();
+    } else if (action == 2) {
+        app_ui_show_output();
+    } else {
+        app_ui_panel_back();
     }
-    app_ui_show_home();
+}
+
+void app_ui_panel_back(void)
+{
+    app_ui_show_page(s_return_screen);
 }
 
 static void panel_widget_event(lv_event_t *event)
@@ -89,9 +99,20 @@ static void keyboard_event(lv_event_t *event)
     lv_obj_add_flag(s_keyboard, LV_OBJ_FLAG_HIDDEN);
 }
 
+static void button_style(lv_obj_t *button, bool danger)
+{
+    lv_obj_set_style_bg_color(button, lv_color_hex(danger ? 0x512631 : 0x233747), 0);
+    lv_obj_set_style_bg_color(button, lv_color_hex(danger ? 0x6a3140 : 0x335267), LV_STATE_PRESSED);
+    lv_obj_set_style_text_color(button, lv_color_hex(danger ? 0xffb8ba : 0xf0f6fa), 0);
+    lv_obj_set_style_radius(button, 8, 0);
+    lv_obj_set_style_border_width(button, 0, 0);
+    lv_obj_set_style_shadow_width(button, 0, 0);
+}
+
 static void create_system_button(lv_obj_t *parent, const char *text, int x, uintptr_t action)
 {
     lv_obj_t *button = lv_button_create(parent);
+    button_style(button, action == 1);
     ui_obj_set_size(button, 145, 48);
     ui_obj_set_pos(button, x, 8);
     lv_obj_add_event_cb(button, panel_system_event, LV_EVENT_CLICKED, (void *)action);
@@ -110,7 +131,7 @@ static int create_screen(void)
         return -1;
     }
     create_system_button(s_screen, "返回", 10, 0);
-    create_system_button(s_screen, "终端", 165, 0);
+    create_system_button(s_screen, "终端", 165, 2);
     create_system_button(s_screen, "停止", 320, 1);
     s_content = lv_obj_create(s_screen);
     ui_obj_set_size(s_content, 480, 728);
@@ -135,6 +156,9 @@ esp_err_t app_ui_panel_show(void)
     }
     if (!lvgl_port_lock(pdMS_TO_TICKS(1000))) {
         return ESP_ERR_TIMEOUT;
+    }
+    if (lv_screen_active() != s_screen) {
+        s_return_screen = lv_screen_active();
     }
     lv_screen_load(s_screen);
     lvgl_port_unlock();
@@ -167,6 +191,9 @@ esp_err_t app_ui_panel_add(app_panel_type_t type, const char *text, int *id)
         panel_delete_screen();
         s_reset_pending = false;
     }
+    if (!s_screen) {
+        s_return_screen = lv_screen_active();
+    }
     if (create_screen() != 0) {
         ret = ESP_ERR_NO_MEM;
         goto done;
@@ -186,6 +213,7 @@ esp_err_t app_ui_panel_add(app_panel_type_t type, const char *text, int *id)
             break;
         case APP_PANEL_BUTTON: {
             widget = lv_button_create(s_content);
+            button_style(widget, false);
             lv_obj_t *label = lv_label_create(widget);
             lv_label_set_text(label, text);
             lv_obj_center(label);
@@ -257,6 +285,10 @@ esp_err_t app_ui_panel_set_text(int id, const char *text)
     if (!lvgl_port_lock(pdMS_TO_TICKS(1000))) {
         return ESP_ERR_TIMEOUT;
     }
+    if (!s_widgets[id]) {
+        lvgl_port_unlock();
+        return ESP_ERR_INVALID_STATE;
+    }
     if (s_types[id] == APP_PANEL_LOG) {
         lv_textarea_add_text(s_widgets[id], text);
         lv_textarea_add_text(s_widgets[id], "\n");
@@ -281,6 +313,10 @@ esp_err_t app_ui_panel_set_value(int id, int value)
     }
     if (!lvgl_port_lock(pdMS_TO_TICKS(1000))) {
         return ESP_ERR_TIMEOUT;
+    }
+    if (!s_widgets[id]) {
+        lvgl_port_unlock();
+        return ESP_ERR_INVALID_STATE;
     }
     switch (s_types[id]) {
         case APP_PANEL_SWITCH:
@@ -315,6 +351,10 @@ esp_err_t app_ui_panel_get_value(int id, int *value)
     if (!lvgl_port_lock(pdMS_TO_TICKS(1000))) {
         return ESP_ERR_TIMEOUT;
     }
+    if (!s_widgets[id]) {
+        lvgl_port_unlock();
+        return ESP_ERR_INVALID_STATE;
+    }
     switch (s_types[id]) {
         case APP_PANEL_SWITCH:
             *value = lv_obj_has_state(s_widgets[id], LV_STATE_CHECKED);
@@ -344,11 +384,17 @@ esp_err_t app_ui_panel_get_text(int id, char *buffer, size_t size)
     if (!lvgl_port_lock(pdMS_TO_TICKS(1000))) {
         return ESP_ERR_TIMEOUT;
     }
+    if (!s_widgets[id]) {
+        lvgl_port_unlock();
+        return ESP_ERR_INVALID_STATE;
+    }
     const char *text = NULL;
     if (s_types[id] == APP_PANEL_INPUT || s_types[id] == APP_PANEL_LOG) {
         text = lv_textarea_get_text(s_widgets[id]);
     } else if (s_types[id] == APP_PANEL_LABEL) {
         text = lv_label_get_text(s_widgets[id]);
+    } else if (s_types[id] == APP_PANEL_BUTTON) {
+        text = lv_label_get_text(lv_obj_get_child(s_widgets[id], 0));
     }
     if (!text) {
         lvgl_port_unlock();
@@ -376,13 +422,19 @@ esp_err_t app_ui_panel_read_event(int *id, int *value)
 
 static void panel_delete_screen(void)
 {
-    if (s_screen) {
-        app_ui_show_home();
-        lv_obj_delete(s_screen);
-        s_screen = NULL;
-        s_content = NULL;
-        s_keyboard = NULL;
+    if (!s_screen) {
+        return;
     }
+    if (lv_screen_active() == s_screen) {
+        lv_obj_clean(s_content);
+        lv_obj_add_flag(s_keyboard, LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
+    lv_obj_delete(s_screen);
+    s_screen = NULL;
+    s_return_screen = NULL;
+    s_content = NULL;
+    s_keyboard = NULL;
 }
 
 void app_ui_panel_reset(void)

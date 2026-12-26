@@ -126,9 +126,13 @@ extern const lv_font_t controller_font_noto_16;
 extern const lv_font_t controller_font_mono_16;
 static lv_obj_t *s_home;
 static lv_obj_t *s_terminal;
+#define OUTPUT_RECENT_CAPACITY 4096
+static EXT_RAM_BSS_ATTR char s_recent_output[OUTPUT_RECENT_CAPACITY + 1];
+static portMUX_TYPE s_recent_output_lock = portMUX_INITIALIZER_UNLOCKED;
 static lv_obj_t *s_status;
 static lv_obj_t *s_run_button;
 static lv_obj_t *s_stop_button;
+static lv_obj_t *s_stop_test_origin;
 static lv_obj_t *s_program_state;
 static lv_obj_t *s_task_state;
 static lv_obj_t *s_network_state;
@@ -245,6 +249,8 @@ static lv_obj_t *s_context_button;
 static uint32_t s_chat_context_updated_ms;
 static lv_obj_t *s_chat_continue;
 static lv_obj_t *s_chat_history;
+static lv_obj_t *s_chat_return_button;
+static bool s_chat_from_home;
 static lv_obj_t *s_chat_context;
 static lv_obj_t *s_chat_input;
 static lv_obj_t *s_chat_send_button;
@@ -300,6 +306,7 @@ static bool s_ready;
 static uint32_t s_last_terminal_ms;
 static int s_agent_last_state;
 static uint32_t s_chat_stream_revision;
+static bool s_chat_stream_open;
 static size_t s_chat_stream_len;
 static bool s_chat_agent_started;
 #define CHAT_STREAM_BUFFER_SIZE (256 * 1024 + 1)
@@ -389,10 +396,55 @@ done:
     vTaskDelete(NULL);
 }
 
+static void output_recent_append(const char *text)
+{
+    portENTER_CRITICAL(&s_recent_output_lock);
+    size_t len = strlen(text);
+    if (!len) {
+        portEXIT_CRITICAL(&s_recent_output_lock);
+        return;
+    }
+    if (len >= OUTPUT_RECENT_CAPACITY) {
+        text += len - OUTPUT_RECENT_CAPACITY;
+        len = OUTPUT_RECENT_CAPACITY;
+        s_recent_output[0] = '\0';
+    }
+    size_t used = strlen(s_recent_output);
+    if (used + len > OUTPUT_RECENT_CAPACITY) {
+        size_t drop = used + len - OUTPUT_RECENT_CAPACITY;
+        memmove(s_recent_output, s_recent_output + drop, used - drop + 1);
+        used -= drop;
+    }
+    memcpy(s_recent_output + used, text, len + 1);
+    size_t start = 0;
+    while (s_recent_output[start] && ((uint8_t)s_recent_output[start] & 0xc0) == 0x80) {
+        ++start;
+    }
+    if (start) {
+        memmove(s_recent_output, s_recent_output + start, strlen(s_recent_output + start) + 1);
+    }
+    portEXIT_CRITICAL(&s_recent_output_lock);
+}
+
+static void output_recent_set(lv_obj_t *target)
+{
+    char *recent = heap_caps_malloc(OUTPUT_RECENT_CAPACITY + 1, MALLOC_CAP_SPIRAM);
+    if (!recent) {
+        return;
+    }
+    portENTER_CRITICAL(&s_recent_output_lock);
+    memcpy(recent, s_recent_output, OUTPUT_RECENT_CAPACITY + 1);
+    portEXIT_CRITICAL(&s_recent_output_lock);
+    lv_textarea_set_text(target, recent);
+    free(recent);
+}
+
 static void app_log(const char *text)
 {
     ESP_LOGI(TAG, "%s", text);
-    if (s_terminal) {
+    output_recent_append(text);
+    output_recent_append("\n");
+    if (s_terminal && lv_screen_active() == s_output_page) {
         lv_textarea_add_text(s_terminal, text);
         lv_textarea_add_text(s_terminal, "\n");
     }
@@ -833,8 +885,16 @@ static void chat_context_update(void)
 static void open_chat(void)
 {
     ESP_LOGI(TAG, "Chat open");
+    lv_obj_t *active = lv_screen_active();
+    if (active == s_home) {
+        s_chat_from_home = true;
+    } else if (active == s_project_home || active == s_sessions) {
+        s_chat_from_home = false;
+    }
     if (!s_chat) {
         s_chat = app_page(agent_session_id(), false, ACTION_OPEN_PROJECT_HOME);
+        s_chat_return_button = app_button(s_chat, "返回", 72, 4, ACTION_NAV_RUN);
+        ui_obj_set_size(s_chat_return_button, 48, 48);
         s_chat_context = app_label(s_chat, "", 16, 112);
         ui_obj_set_size(app_button(s_chat, "前往程序界面", 16, 144, ACTION_OPEN_PANEL), 448, 48);
         s_mode_button = app_button(s_chat, "开发", 16, 204, ACTION_MODE);
@@ -875,9 +935,22 @@ static void open_chat(void)
         free(history);
     }
     ESP_LOGI(TAG, "Chat history assigned");
-    s_chat_stream_revision = agent_state() == 1 ? 0 : agent_stream_revision();
-    s_chat_stream_len = 0;
-    s_chat_agent_started = false;
+    if (agent_state() != 1) {
+        s_chat_stream_open = false;
+        s_chat_stream_revision = agent_stream_revision();
+        s_chat_stream_len = 0;
+        s_chat_agent_started = false;
+    } else if (!s_chat_stream_open) {
+        s_chat_stream_open = true;
+        s_chat_stream_revision = 0;
+        s_chat_stream_len = 0;
+        s_chat_agent_started = false;
+    }
+    if (s_chat_from_home) {
+        lv_obj_remove_flag(s_chat_return_button, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(s_chat_return_button, LV_OBJ_FLAG_HIDDEN);
+    }
     app_screen_load(s_chat);
     ESP_LOGI(TAG, "Chat page loaded");
 }
@@ -1574,10 +1647,11 @@ static void open_output(void)
         s_terminal = lv_textarea_create(s_output_page);
         ui_obj_set_size(s_terminal, 460, 600);
         ui_obj_set_pos(s_terminal, 10, 104);
-        lv_textarea_set_max_length(s_terminal, 12000);
+        lv_textarea_set_max_length(s_terminal, OUTPUT_RECENT_CAPACITY);
         s_status = app_label(s_output_page, "", 10, 716);
         lv_obj_set_style_text_color(s_status, lv_color_hex(0xb2c6d4), 0);
     }
+    output_recent_set(s_terminal);
     app_screen_load(s_output_page);
 }
 
@@ -1613,6 +1687,7 @@ static void open_repl(void)
         app_label(s_repl_page, "调试变量只在本次解释器环境中保留", 16, 532);
         app_keyboard_configure(s_repl_page, s_repl_input, 0, 570, 230, true);
     }
+    output_recent_set(s_repl_history);
     app_screen_load(s_repl_page);
 }
 
@@ -3179,9 +3254,6 @@ static void app_action(lv_event_t *event)
                 s_chat_attachment = NULL;
                 s_composer_new = false;
                 open_chat();
-                chat_append_role("User");
-                lv_textarea_add_text(s_chat_history, prompt);
-                lv_textarea_add_text(s_chat_history, "\n");
                 lv_textarea_set_text(s_chat_input, "");
                 draft_save_current();
             }
@@ -3241,10 +3313,22 @@ static lv_obj_t *app_button(lv_obj_t *parent, const char *text, int x, int y, ui
     return button;
 }
 
+static int chat_text_count(const char *needle)
+{
+    const char *text = lv_textarea_get_text(s_chat_history);
+    size_t len = strlen(needle);
+    int count = 0;
+    while ((text = strstr(text, needle))) {
+        ++count;
+        text += len;
+    }
+    return count;
+}
+
 static void chat_stream_update(void)
 {
     uint32_t stream_revision = agent_stream_revision();
-    if (!s_chat_history || stream_revision == s_chat_stream_revision) {
+    if (!s_chat_history || lv_screen_active() != s_chat || stream_revision == s_chat_stream_revision) {
         return;
     }
     uint32_t new_revision = agent_stream_snapshot(s_chat_stream_buffer, sizeof(s_chat_stream_buffer));
@@ -3296,6 +3380,7 @@ void app_ui_init(void)
     ui_obj_set_size(app_button(s_home, "对话", 244, 492, 10), 220, 72);
     open_output();
     lv_textarea_set_text(s_terminal, "离线工作区已就绪\n");
+    output_recent_append("离线工作区已就绪\n");
     app_screen_load(s_home);
     s_ready = true;
     app_refresh_chrome();
@@ -3307,6 +3392,31 @@ void app_ui_show_home(void)
 {
     if (s_home) {
         app_screen_load(s_home);
+    }
+}
+
+void app_ui_show_page(lv_obj_t *page)
+{
+    if (page) {
+        app_screen_load(page);
+    } else {
+        app_ui_show_home();
+    }
+}
+
+void app_ui_show_output(void)
+{
+    open_output();
+}
+
+void app_ui_set_launch_workspace(const char *name)
+{
+    if (!name || !*name) {
+        return;
+    }
+    snprintf(s_launch_workspace, sizeof(s_launch_workspace), "%s", name);
+    if (s_selected_workspace) {
+        lv_label_set_text(s_selected_workspace, s_launch_workspace);
     }
 }
 
@@ -3336,11 +3446,39 @@ esp_err_t app_ui_test_open_page(const char *page)
     } else if (!strcmp(page, "PROJECT_SETTINGS_RETURN")) {
         open_project_settings(true);
         lv_obj_send_event(s_project_settings_return, LV_EVENT_CLICKED, NULL);
+    } else if (!strcmp(page, "PANEL_SHOW")) {
+        ret = app_ui_panel_show();
+    } else if (!strcmp(page, "PANEL_RETURN_CLICK")) {
+        open_chat();
+        if (app_ui_panel_show() != ESP_OK) {
+            ret = ESP_ERR_INVALID_STATE;
+        } else {
+            app_ui_panel_back();
+            if (lv_screen_active() != s_chat) {
+                ret = ESP_FAIL;
+            }
+        }
     } else if (!strcmp(page, "STOP_CLICK")) {
         if (!s_stop_button) {
             ret = ESP_ERR_INVALID_STATE;
         } else {
+            s_stop_test_origin = lv_screen_active();
             lv_obj_send_event(s_stop_button, LV_EVENT_CLICKED, NULL);
+        }
+    } else if (!strcmp(page, "STOP_STAY_CHECK")) {
+        if (!s_stop_test_origin || lv_screen_active() != s_stop_test_origin) {
+            ret = ESP_FAIL;
+        }
+    } else if (!strcmp(page, "CHAT_HOME_DUAL_CHECK")) {
+        app_ui_show_home();
+        open_chat();
+        if (!s_chat_from_home || lv_obj_has_flag(s_chat_return_button, LV_OBJ_FLAG_HIDDEN)) {
+            ret = ESP_FAIL;
+        } else {
+            lv_obj_send_event(s_chat_return_button, LV_EVENT_CLICKED, NULL);
+            if (lv_screen_active() != s_home) {
+                ret = ESP_FAIL;
+            }
         }
     } else if (!strcmp(page, "CLOUD")) {
         open_cloud();
@@ -3494,6 +3632,13 @@ esp_err_t app_ui_test_open_page(const char *page)
         open_composer(false);
         lv_textarea_set_text(s_chat_input, "Reply with exactly UI_SEND_OK and do not use tools");
         lv_obj_send_event(s_chat_send_button, LV_EVENT_CLICKED, NULL);
+    } else if (!strcmp(page, "CHAT_DUPLICATE_CHECK")) {
+        open_chat();
+        open_chat();
+        if (chat_text_count("\nAgent\n────────────────\nUI_SEND_OK") != 1 ||
+            chat_text_count("Reply with exactly UI_SEND_OK") != 1) {
+            ret = ESP_FAIL;
+        }
     } else if (!strcmp(page, "SNAPSHOTS")) {
         open_snapshots();
     } else if (!strcmp(page, "SNAPSHOT_CONFIRM_CLICK")) {
@@ -3624,20 +3769,21 @@ void app_ui_poll(void)
     if (len && !flood) {
         ESP_LOGI(TAG, "Python output:\n%s", output);
     }
+    if (len) {
+        output_recent_append(flood ? "[output throttled]\n" : output);
+    }
     uint32_t now_ms = esp_timer_get_time() / 1000;
     if (lvgl_port_lock(0)) {
         if (len && now_ms - s_last_terminal_ms >= 200) {
-            if (flood) {
-                lv_textarea_add_text(s_terminal, "[output throttled]\n");
-            } else {
-                lv_textarea_add_text(s_terminal, output);
+            if (lv_screen_active() == s_output_page) {
+                lv_textarea_add_text(s_terminal, flood ? "[output throttled]\n" : output);
             }
-            if (s_repl_history) {
+            if (s_repl_history && lv_screen_active() == s_repl_page) {
                 lv_textarea_add_text(s_repl_history, flood ? "[output throttled]\n" : output);
                 const char *history = lv_textarea_get_text(s_repl_history);
                 size_t history_len = strlen(history);
-                if (history_len > 4096) {
-                    const char *recent = history + history_len - 4096;
+                if (history_len > OUTPUT_RECENT_CAPACITY) {
+                    const char *recent = history + history_len - OUTPUT_RECENT_CAPACITY;
                     while (*recent && ((uint8_t)*recent & 0xc0) == 0x80) {
                         ++recent;
                     }
@@ -3729,8 +3875,9 @@ void app_ui_poll(void)
     if (current_agent_state != s_agent_last_state) {
         s_agent_last_state = current_agent_state;
         if (current_agent_state != 1) {
+            s_chat_stream_open = false;
             ESP_LOGI(TAG, "Agent state %d: %s", current_agent_state, agent_result());
-            if (s_chat && lvgl_port_lock(0)) {
+            if (s_chat && lv_screen_active() == s_chat && lvgl_port_lock(0)) {
                 app_page_set_title(s_chat, agent_session_id());
                 lv_label_set_text_fmt(s_chat_context, "%s / %s", workspace_name(), agent_session_id());
                 if (s_chat_history) {

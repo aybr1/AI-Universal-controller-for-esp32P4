@@ -8,6 +8,7 @@
 #include "esp_log.h"
 #include "esp_heap_caps.h"
 #include "esp_psram.h"
+#include "esp_system.h"
 #include "esp_lvgl_port.h"
 #include "nvs_flash.h"
 #include "provisioning.h"
@@ -87,7 +88,9 @@ static const char PANEL_SCRIPT[] =
     "g = panel.add(panel.PROGRESS)\n"
     "g.set_value(60)\n"
     "assert g.get_value() == 60\n"
-    "panel.add(panel.BUTTON, 'test')\n"
+    "b = panel.add(panel.BUTTON, 'test')\n"
+    "b.set_text('test2')\n"
+    "assert b.get_text() == 'test2'\n"
     "panel.add(panel.LOG, 'log')\n"
     "panel.clear()\n"
     "print('PANEL_API_OK')\n";
@@ -180,6 +183,7 @@ void app_main(void)
     cloud_config_init();
     ESP_LOGI(TAG, "AI universal controller hardware baseline");
     ESP_LOGI(TAG, "PSRAM size: %u bytes", (unsigned)esp_psram_get_size());
+    ESP_LOGI(TAG, "Reset reason: %d", (int)esp_reset_reason());
     ESP_ERROR_CHECK(board_display_init());
     ret = board_touch_init();
     if (ret != ESP_OK) {

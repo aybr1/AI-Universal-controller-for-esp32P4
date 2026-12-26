@@ -223,6 +223,12 @@ static cJSON *order_project(cJSON *root, const char *name)
     return cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(root, "projects"), name);
 }
 
+static uint64_t order_value(cJSON *record, const char *key)
+{
+    double value = cJSON_GetNumberValue(cJSON_GetObjectItemCaseSensitive(record, key));
+    return value > 0 ? (uint64_t)value : 0;
+}
+
 static esp_err_t order_create(const char *name)
 {
     cJSON *root = order_load();
@@ -275,8 +281,8 @@ esp_err_t workspace_order_status(const char *name, uint64_t *created, uint64_t *
         return ESP_ERR_NO_MEM;
     }
     cJSON *item = order_project(root, name);
-    *created = item ? (uint64_t)cJSON_GetNumberValue(cJSON_GetObjectItemCaseSensitive(item, "created")) : 0;
-    *modified = item ? (uint64_t)cJSON_GetNumberValue(cJSON_GetObjectItemCaseSensitive(item, "modified")) : 0;
+    *created = item ? order_value(item, "created") : 0;
+    *modified = item ? order_value(item, "modified") : 0;
     cJSON_Delete(root);
     return ESP_OK;
 }
@@ -795,8 +801,8 @@ esp_err_t workspace_list_ordered(char *buffer, size_t size, workspace_sort_t sor
         workspace_order_entry_t *item = &entries[count++];
         snprintf(item->name, sizeof(item->name), "%.*s", 63, entry->d_name);
         cJSON *record = cJSON_GetObjectItemCaseSensitive(projects, item->name);
-        item->created = (uint64_t)cJSON_GetNumberValue(cJSON_GetObjectItemCaseSensitive(record, "created"));
-        item->modified = (uint64_t)cJSON_GetNumberValue(cJSON_GetObjectItemCaseSensitive(record, "modified"));
+        item->created = order_value(record, "created");
+        item->modified = order_value(record, "modified");
     }
     closedir(dir);
     cJSON_Delete(root);

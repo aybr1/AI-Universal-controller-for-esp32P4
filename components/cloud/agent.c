@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "board.h"
+#include "app_ui.h"
 #include "controller_resources.h"
 #include "controller_runtime.h"
 #include "esp_heap_caps.h"
@@ -15,7 +16,7 @@
 #include "workspace.h"
 
 #define TOOL_RESULT_LIMIT (16 * 1024)
-#define AGENT_TOOL_ROUNDS 10
+#define AGENT_TOOL_ROUNDS 20
 static const char *TAG = "agent";
 static char *s_prompt;
 static char *s_result;
@@ -457,6 +458,9 @@ static void agent_task(void *arg)
         "Distinguish queued, running, exited and observed hardware results. "
         "Keep responses concise and never request or print credentials.\n"
         "Available Python modules: controller, panel, ai, json, os, time, gc, random, _thread, traceback. "
+        "Panel API: panel.add(TYPE, optional_text) supports LABEL, BUTTON, SWITCH, SLIDER, INPUT, DROPDOWN, PROGRESS, LOG; "
+        "widget methods are id(), set_text(value), get_text(), set_value(value), get_value(); "
+        "panel.poll() returns (id, value) or None, panel.clear() removes widgets. Arguments are positional, not keywords. "
         "For caught exceptions use traceback.print_exception(exc); it prints the real file, line, call stack, type and value. "
         "Do not import machine, network, esp32, uctypes or other unregistered modules; direct register access is prohibited.\n";
     static const char *mode_names[] = {"conversation read-only", "development", "debug"};
@@ -514,6 +518,10 @@ static void agent_task(void *arg)
     cJSON_AddStringToObject(user, "role", "user");
     cJSON_AddStringToObject(user, "content", s_prompt);
     cJSON_AddItemToArray(messages, user);
+    if (session_save(s_session_id, messages) != 0) {
+        agent_finish(-5, "SESSION_SAVE_FAILED; original preserved");
+        goto done;
+    }
     tools = cJSON_Parse(TOOL_DEFINITIONS);
     if (!tools) {
         agent_finish(-7, "TOOL_DEFINITION_INVALID");
@@ -618,6 +626,7 @@ static esp_err_t agent_start_mode(const char *prompt, bool compact)
         s_state = -4;
         return ESP_ERR_NO_MEM;
     }
+    app_ui_set_launch_workspace(workspace_name());
     esp_err_t order_ret = workspace_note_modified();
     if (order_ret != ESP_OK) {
         ESP_LOGW(TAG, "Could not advance workspace modified order: %s", esp_err_to_name(order_ret));

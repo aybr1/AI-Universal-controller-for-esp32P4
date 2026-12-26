@@ -20,9 +20,13 @@ static panel_widget_t *widget_new(int id)
 
 static void check_result(esp_err_t ret)
 {
-    if (ret != ESP_OK) {
-        mp_raise_msg(&mp_type_RuntimeError, MP_ERROR_TEXT("panel operation failed"));
+    if (ret == ESP_OK) {
+        return;
     }
+    if (ret == ESP_ERR_NO_MEM) {
+        mp_raise_msg(&mp_type_MemoryError, MP_ERROR_TEXT("panel widget or memory limit reached"));
+    }
+    mp_raise_msg_varg(&mp_type_RuntimeError, MP_ERROR_TEXT("panel operation failed: %s"), esp_err_to_name(ret));
 }
 
 static mp_obj_t panel_add(size_t n_args, const mp_obj_t *args)
