@@ -23,7 +23,7 @@
 
 ## 字体与图标数据
 
-界面默认字体为 `controller_font_mono_16`，由 Noto Sans Mono Regular 生成 ASCII 等宽字形，中文回退到 `controller_font_noto_16`，再回退到 LVGL 随附的 `lv_font_source_han_sans_sc_16_cjk`。Noto Sans CJK 覆盖当前界面和离线资源文字。各项目字体均由 `tools/generate_ui_font.py` 生成，原字体及 OFL 位于 `resources/fonts`；LVGL 字体的生成来源为 Source Han Sans SC 与 Font Awesome 5。上述字体数据使用 SIL Open Font License 1.1；Font Awesome 的非字体代码和 SVG/JS 图标不在本工程复制范围内。
+界面默认字体为 `controller_font_mono_16`，由 Noto Sans Mono Regular 生成 ASCII 等宽字形，中文回退到 `controller_font_noto_16`，再回退到 LVGL 随附的 `lv_font_source_han_sans_sc_16_cjk`。Noto Sans CJK 字体包含完整 GB2312 字符集及当前界面、离线资源文字。各项目字体均由 `tools/generate_ui_font.py` 生成，原字体及 OFL 位于 `resources/fonts`；LVGL 字体的生成来源为 Source Han Sans SC 与 Font Awesome 5。上述字体数据使用 SIL Open Font License 1.1；Font Awesome 的非字体代码和 SVG/JS 图标不在本工程复制范围内。
 
 完整说明与许可文本位于：
 

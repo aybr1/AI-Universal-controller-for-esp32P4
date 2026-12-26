@@ -36,36 +36,46 @@ static void ip_event_handler(void *arg, esp_event_base_t base, int32_t id, void 
     }
 }
 
+static esp_err_t wifi_ensure_started(void)
+{
+    if (s_started) {
+        return ESP_OK;
+    }
+    ESP_RETURN_ON_ERROR(esp_netif_init(), TAG, "netif init");
+    ESP_RETURN_ON_ERROR(esp_event_loop_create_default(), TAG, "event loop");
+    esp_netif_create_default_wifi_sta();
+    wifi_init_config_t config = WIFI_INIT_CONFIG_DEFAULT();
+    ESP_RETURN_ON_ERROR(esp_wifi_init(&config), TAG, "WiFi init");
+    ESP_RETURN_ON_ERROR(esp_wifi_set_mode(WIFI_MODE_STA), TAG, "station mode");
+    ESP_RETURN_ON_ERROR(esp_wifi_start(), TAG, "WiFi start");
+    s_started = true;
+    return ESP_OK;
+}
+
+static esp_err_t wifi_scan_records(wifi_ap_record_t *records, uint16_t *count)
+{
+    ESP_RETURN_ON_ERROR(wifi_ensure_started(), TAG, "WiFi start");
+    ESP_RETURN_ON_ERROR(esp_wifi_scan_start(NULL, true), TAG, "WiFi scan");
+    uint16_t available = 0;
+    ESP_RETURN_ON_ERROR(esp_wifi_scan_get_ap_num(&available), TAG, "scan count");
+    ESP_LOGI(TAG, "Found %u access points", available);
+    if (*count > available) {
+        *count = available;
+    }
+    if (!*count) {
+        return ESP_OK;
+    }
+    return esp_wifi_scan_get_ap_records(count, records);
+}
+
 esp_err_t board_wifi_scan(void)
 {
-    if (!s_started) {
-        ESP_RETURN_ON_ERROR(esp_netif_init(), TAG, "netif init");
-        ESP_RETURN_ON_ERROR(esp_event_loop_create_default(), TAG, "event loop");
-        esp_netif_create_default_wifi_sta();
-        wifi_init_config_t config = WIFI_INIT_CONFIG_DEFAULT();
-        ESP_RETURN_ON_ERROR(esp_wifi_init(&config), TAG, "WiFi init");
-        ESP_RETURN_ON_ERROR(esp_wifi_set_mode(WIFI_MODE_STA), TAG, "station mode");
-        ESP_RETURN_ON_ERROR(esp_wifi_start(), TAG, "WiFi start");
-        s_started = true;
-    }
-
-    ESP_RETURN_ON_ERROR(esp_wifi_scan_start(NULL, true), TAG, "WiFi scan");
-    uint16_t count = 0;
-    ESP_RETURN_ON_ERROR(esp_wifi_scan_get_ap_num(&count), TAG, "scan count");
-    ESP_LOGI(TAG, "Found %u access points", count);
-    uint16_t capacity = count < 10 ? count : 10;
-    if (capacity) {
-        wifi_ap_record_t *records = calloc(capacity, sizeof(*records));
-        ESP_RETURN_ON_FALSE(records, ESP_ERR_NO_MEM, TAG, "scan records");
-        esp_err_t ret = esp_wifi_scan_get_ap_records(&capacity, records);
-        if (ret == ESP_OK) {
-            for (uint16_t i = 0; i < capacity; ++i) {
-                ESP_LOGI(TAG, "AP %u: %s, RSSI %d, channel %d", i,
-                         records[i].ssid, records[i].rssi, records[i].primary);
-            }
-        }
-        free(records);
-        ESP_RETURN_ON_ERROR(ret, TAG, "scan records");
+    wifi_ap_record_t records[10];
+    uint16_t count = sizeof(records) / sizeof(records[0]);
+    ESP_RETURN_ON_ERROR(wifi_scan_records(records, &count), TAG, "WiFi scan");
+    for (uint16_t i = 0; i < count; ++i) {
+        ESP_LOGI(TAG, "AP %u: %s, RSSI %d, channel %d", i,
+                 records[i].ssid, records[i].rssi, records[i].primary);
     }
     return ESP_OK;
 }
@@ -76,42 +86,34 @@ esp_err_t board_wifi_scan_list(char *buffer, size_t size)
         return ESP_ERR_INVALID_ARG;
     }
     buffer[0] = '\0';
-    ESP_RETURN_ON_ERROR(board_wifi_scan(), TAG, "WiFi scan");
-    uint16_t count = 0;
-    ESP_RETURN_ON_ERROR(esp_wifi_scan_get_ap_num(&count), TAG, "scan count");
-    uint16_t capacity = count < 12 ? count : 12;
-    if (!capacity) {
-        return ESP_OK;
-    }
-    wifi_ap_record_t *records = calloc(capacity, sizeof(*records));
-    ESP_RETURN_ON_FALSE(records, ESP_ERR_NO_MEM, TAG, "scan records");
-    esp_err_t ret = esp_wifi_scan_get_ap_records(&capacity, records);
-    if (ret == ESP_OK) {
-        for (uint16_t i = 0; i < capacity; ++i) {
-            bool duplicate = false;
-            for (char *cursor = buffer; *cursor;) {
-                char *end = strchr(cursor, '\n');
-                size_t len = end ? (size_t)(end - cursor) : strlen(cursor);
-                if (len == strlen((const char *)records[i].ssid) &&
-                    !strncmp(cursor, (const char *)records[i].ssid, len)) {
-                    duplicate = true;
-                    break;
-                }
-                cursor = end ? end + 1 : cursor + len;
-            }
-            if (!records[i].ssid[0] || duplicate) {
-                continue;
-            }
-            size_t used = strlen(buffer);
-            int len = snprintf(buffer + used, size - used, "%s\n", records[i].ssid);
-            if (len < 0 || (size_t)len >= size - used) {
-                ret = ESP_ERR_INVALID_SIZE;
+    wifi_ap_record_t records[12];
+    uint16_t count = sizeof(records) / sizeof(records[0]);
+    ESP_RETURN_ON_ERROR(wifi_scan_records(records, &count), TAG, "WiFi scan");
+    uint16_t listed = 0;
+    for (uint16_t i = 0; i < count; ++i) {
+        bool duplicate = false;
+        for (char *cursor = buffer; *cursor;) {
+            char *end = strchr(cursor, '\n');
+            size_t len = end ? (size_t)(end - cursor) : strlen(cursor);
+            if (len == strlen((const char *)records[i].ssid) &&
+                !strncmp(cursor, (const char *)records[i].ssid, len)) {
+                duplicate = true;
                 break;
             }
+            cursor = end ? end + 1 : cursor + len;
         }
+        if (!records[i].ssid[0] || duplicate) {
+            continue;
+        }
+        size_t used = strlen(buffer);
+        int len = snprintf(buffer + used, size - used, "%s\n", records[i].ssid);
+        if (len < 0 || (size_t)len >= size - used) {
+            return ESP_ERR_INVALID_SIZE;
+        }
+        ++listed;
     }
-    free(records);
-    return ret;
+    ESP_LOGI(TAG, "WiFi scan list contains %u unique SSIDs", listed);
+    return ESP_OK;
 }
 
 esp_err_t board_wifi_disconnect(void)

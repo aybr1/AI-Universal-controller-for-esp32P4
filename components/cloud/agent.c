@@ -29,6 +29,52 @@ static char s_session_id[41] = "default";
 static uint32_t s_next_session = 1;
 static bool s_compact_only;
 static int s_mode = 1;
+#define AGENT_STREAM_LIMIT (256 * 1024)
+static EXT_RAM_BSS_ATTR char s_stream_text[AGENT_STREAM_LIMIT + 1];
+static volatile size_t s_stream_len;
+static volatile uint32_t s_stream_revision;
+static portMUX_TYPE s_stream_lock = portMUX_INITIALIZER_UNLOCKED;
+
+static void agent_stream_append(const char *text)
+{
+    if (!text || !*text) {
+        return;
+    }
+    portENTER_CRITICAL(&s_stream_lock);
+    size_t len = strlen(text);
+    size_t room = AGENT_STREAM_LIMIT - s_stream_len;
+    size_t copy = len < room ? len : room;
+    memcpy(s_stream_text + s_stream_len, text, copy);
+    s_stream_len += copy;
+    s_stream_text[s_stream_len] = '\0';
+    ++s_stream_revision;
+    portEXIT_CRITICAL(&s_stream_lock);
+}
+
+static void agent_stream_delta(const char *delta, void *user_data)
+{
+    (void)user_data;
+    agent_stream_append(delta);
+}
+
+uint32_t agent_stream_revision(void)
+{
+    return s_stream_revision;
+}
+
+uint32_t agent_stream_snapshot(char *buffer, size_t size)
+{
+    if (!buffer || !size) {
+        return s_stream_revision;
+    }
+    portENTER_CRITICAL(&s_stream_lock);
+    size_t len = s_stream_len < size - 1 ? s_stream_len : size - 1;
+    memcpy(buffer, s_stream_text, len);
+    buffer[len] = '\0';
+    uint32_t revision = s_stream_revision;
+    portEXIT_CRITICAL(&s_stream_lock);
+    return revision;
+}
 
 static const char TOOL_DEFINITIONS[] =
     "["
@@ -311,9 +357,11 @@ static cJSON *context_message_duplicate(const cJSON *message)
     return copy;
 }
 
-static cJSON *bounded_context(cJSON *messages)
+static cJSON *bounded_context(cJSON *messages, int context_limit)
 {
-    const int context_limit = 64 * 1024;
+    if (context_limit <= 0) {
+        context_limit = 64 * 1024;
+    }
     int count = cJSON_GetArraySize(messages);
     int starts[20];
     int ends[20];
@@ -437,7 +485,7 @@ static void agent_task(void *arg)
             agent_finish(-6, "ARCHIVE_FAILED; original preserved");
             goto done;
         }
-        cJSON *context = bounded_context(messages);
+        cJSON *context = bounded_context(messages, config.context_limit);
         cJSON *summary = cloud_agent_call(&config, context, NULL);
         cJSON_Delete(context);
         const char *content = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(summary, "content"));
@@ -474,8 +522,11 @@ static void agent_task(void *arg)
     bool snapshot = false;
     int round;
     for (round = 0; round < AGENT_TOOL_ROUNDS && !s_cancel_requested; ++round) {
-        cJSON *context = bounded_context(messages);
-        cJSON *reply = cloud_agent_call(&config, context, tools);
+        if (s_stream_len) {
+            agent_stream_append("\n\n");
+        }
+        cJSON *context = bounded_context(messages, config.context_limit);
+        cJSON *reply = cloud_agent_call_stream(&config, context, tools, agent_stream_delta, NULL);
         cJSON_Delete(context);
         if (!reply) {
             char error[96];
@@ -549,13 +600,18 @@ static esp_err_t agent_start_mode(const char *prompt, bool compact)
     s_result = NULL;
     s_cancel_requested = false;
     s_compact_only = compact;
+    portENTER_CRITICAL(&s_stream_lock);
+    s_stream_len = 0;
+    s_stream_text[0] = '\0';
+    ++s_stream_revision;
+    portEXIT_CRITICAL(&s_stream_lock);
     s_prompt = strdup(prompt);
     if (!s_prompt) {
         return ESP_ERR_NO_MEM;
     }
     s_state = 1;
     s_agent_task_handle = xTaskCreateStaticPinnedToCore(agent_task, "agent", AGENT_TASK_STACK_BYTES, NULL, 4,
-                                                        s_agent_task_stack, &s_agent_task_tcb, 0);
+                                                        s_agent_task_stack, &s_agent_task_tcb, 1);
     if (!s_agent_task_handle) {
         free(s_prompt);
         s_prompt = NULL;
@@ -679,7 +735,8 @@ char *agent_history_text(void)
         if (!role || !content || !strcmp(role, "system")) {
             continue;
         }
-        int written = snprintf(text + used, 30000 - used, "%s: %s\n", role, content);
+        const char *label = !strcmp(role, "user") ? "User" : !strcmp(role, "assistant") ? "Agent" : "Tool";
+        int written = snprintf(text + used, 30000 - used, "\n\n%s\n────────────────\n%s\n", label, content);
         if (written < 0 || (size_t)written >= 30000 - used) {
             break;
         }
@@ -716,7 +773,13 @@ int agent_context_usage_percent(void)
     }
     size_t len = strlen(text);
     free(text);
-    int percent = (int)(len * 100 / (64 * 1024));
+    cloud_config_t config;
+    int context_limit = 64 * 1024;
+    if (cloud_config_load(&config) == ESP_OK && config.context_limit > 0) {
+        context_limit = config.context_limit;
+    }
+    cloud_config_clear(&config);
+    int percent = (int)(len * 100 / context_limit);
     return percent > 100 ? 100 : percent;
 }
 

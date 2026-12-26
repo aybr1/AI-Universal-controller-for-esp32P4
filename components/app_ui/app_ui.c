@@ -173,11 +173,14 @@ static bool s_sd_format_final;
 static lv_obj_t *s_cloud_url;
 static lv_obj_t *s_cloud_key;
 static lv_obj_t *s_cloud_model;
+static lv_obj_t *s_cloud_context;
+static lv_obj_t *s_cloud_context_label;
 static lv_obj_t *s_cloud_tabs[4];
 static lv_obj_t *s_cloud_status;
 static lv_obj_t *s_cloud_url_label;
 static lv_obj_t *s_cloud_model_label;
 static lv_obj_t *s_cloud_test_button;
+static lv_obj_t *s_cloud_save_button;
 static int s_cloud_service;
 static int s_cloud_test_service;
 static cloud_config_t s_cloud_test_config;
@@ -239,6 +242,7 @@ static lv_obj_t *s_voice_status;
 static bool s_composer_new;
 static lv_obj_t *s_mode_button;
 static lv_obj_t *s_context_button;
+static uint32_t s_chat_context_updated_ms;
 static lv_obj_t *s_chat_continue;
 static lv_obj_t *s_chat_history;
 static lv_obj_t *s_chat_context;
@@ -295,6 +299,11 @@ static bool s_project_settings_from_hardware;
 static bool s_ready;
 static uint32_t s_last_terminal_ms;
 static int s_agent_last_state;
+static uint32_t s_chat_stream_revision;
+static size_t s_chat_stream_len;
+static bool s_chat_agent_started;
+#define CHAT_STREAM_BUFFER_SIZE (256 * 1024 + 1)
+static EXT_RAM_BSS_ATTR char s_chat_stream_buffer[CHAT_STREAM_BUFFER_SIZE];
 static volatile int s_asr_state;
 static StaticTask_t s_asr_task_tcb;
 static TaskHandle_t s_asr_task_handle;
@@ -449,6 +458,17 @@ static void app_navigation(lv_obj_t *page, const char *title)
                         BUTTON_SELECTED);
 }
 
+static void app_keyboard_event(lv_event_t *event)
+{
+    lv_obj_t *keyboard = lv_event_get_target(event);
+    lv_obj_t *page = lv_obj_get_parent(keyboard);
+    app_chrome_t *chrome = lv_obj_get_user_data(page);
+    if (chrome) {
+        chrome->keyboard_hidden = true;
+    }
+    lv_obj_add_flag(keyboard, LV_OBJ_FLAG_HIDDEN);
+}
+
 static void app_keyboard_apply(lv_obj_t *page, app_chrome_t *chrome)
 {
     if (!chrome->keyboard_textarea) {
@@ -456,6 +476,10 @@ static void app_keyboard_apply(lv_obj_t *page, app_chrome_t *chrome)
     }
     if (!s_shared_keyboard) {
         s_shared_keyboard = lv_keyboard_create(page);
+        if (s_shared_keyboard) {
+            lv_obj_add_event_cb(s_shared_keyboard, app_keyboard_event, LV_EVENT_READY, NULL);
+            lv_obj_add_event_cb(s_shared_keyboard, app_keyboard_event, LV_EVENT_CANCEL, NULL);
+        }
     } else {
         lv_obj_set_parent(s_shared_keyboard, page);
     }
@@ -788,6 +812,24 @@ static void open_attachments(void)
     app_screen_load(s_attachment_page);
 }
 
+static void chat_append_role(const char *role)
+{
+    lv_textarea_add_text(s_chat_history, "\n\n");
+    lv_textarea_add_text(s_chat_history, role);
+    lv_textarea_add_text(s_chat_history, "\n────────────────\n");
+}
+
+static void chat_context_update(void)
+{
+    if (!s_context_button) {
+        return;
+    }
+    int usage = agent_context_usage_percent();
+    lv_label_set_text_fmt(lv_obj_get_child(s_context_button, 0), "上下文 %d%%", usage);
+    s_chat_context_updated_ms = lv_tick_get();
+    ESP_LOGI(TAG, "Chat context updated=%d%%", usage);
+}
+
 static void open_chat(void)
 {
     ESP_LOGI(TAG, "Chat open");
@@ -814,6 +856,7 @@ static void open_chat(void)
     static const char *modes[] = {"对话", "开发", "调试"};
     int mode = agent_mode();
     lv_label_set_text(lv_obj_get_child(s_mode_button, 0), mode >= 0 && mode < 3 ? modes[mode] : "开发");
+    chat_context_update();
     char *history = agent_history_text();
     ESP_LOGI(TAG, "Chat history bytes=%u", history ? (unsigned)strlen(history) : 0);
     if (history) {
@@ -832,6 +875,9 @@ static void open_chat(void)
         free(history);
     }
     ESP_LOGI(TAG, "Chat history assigned");
+    s_chat_stream_revision = agent_state() == 1 ? 0 : agent_stream_revision();
+    s_chat_stream_len = 0;
+    s_chat_agent_started = false;
     app_screen_load(s_chat);
     ESP_LOGI(TAG, "Chat page loaded");
 }
@@ -1625,7 +1671,7 @@ static void open_sd(void)
 static void cloud_input_event(lv_event_t *event)
 {
     lv_keyboard_set_textarea(s_shared_keyboard, lv_event_get_target(event));
-    lv_obj_remove_flag(s_shared_keyboard, LV_OBJ_FLAG_HIDDEN);
+    app_keyboard_set_hidden(s_cloud_page, false);
 }
 
 static void cloud_select_service(int service)
@@ -1654,12 +1700,22 @@ static void cloud_select_service(int service)
     if (service == 0) {
         lv_obj_remove_flag(s_cloud_model_label, LV_OBJ_FLAG_HIDDEN);
         lv_obj_remove_flag(s_cloud_model, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_remove_flag(s_cloud_context_label, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_remove_flag(s_cloud_context, LV_OBJ_FLAG_HIDDEN);
     } else {
         lv_obj_add_flag(s_cloud_model_label, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(s_cloud_model, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(s_cloud_context_label, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(s_cloud_context, LV_OBJ_FLAG_HIDDEN);
     }
     lv_textarea_set_text(s_cloud_url, url);
     lv_textarea_set_text(s_cloud_model, service == 0 ? config.model : "");
+    char context_limit[8];
+    snprintf(context_limit, sizeof(context_limit), "%d", config.context_limit > 0 ? config.context_limit / 1024 : 64);
+    lv_textarea_set_text(s_cloud_context, context_limit);
+    if (service == 0) {
+        ESP_LOGI(TAG, "Cloud context limit=%d KiB", config.context_limit / 1024);
+    }
     lv_textarea_set_text(s_cloud_key, "");
     lv_textarea_set_placeholder_text(s_cloud_key, *key ? "已配置，留空保持不变" : "输入 API Key");
     app_keyboard_set_hidden(s_cloud_page, true);
@@ -1702,6 +1758,14 @@ static esp_err_t cloud_collect_config(cloud_config_t *config)
         snprintf(config->base_url, sizeof(config->base_url), "%s", url);
         snprintf(config->api_key, sizeof(config->api_key), "%s", key);
         snprintf(config->model, sizeof(config->model), "%s", lv_textarea_get_text(s_cloud_model));
+        const char *context_text = lv_textarea_get_text(s_cloud_context);
+        char *end = NULL;
+        long context_kib = strtol(context_text, &end, 10);
+        if (!context_text[0] || !end || *end || context_kib < 16 || context_kib > 256) {
+            lv_label_set_text(s_cloud_status, "上下文长度请输入 16 至 256 KiB 的整数");
+            return ESP_ERR_INVALID_ARG;
+        }
+        config->context_limit = (int)context_kib * 1024;
     } else if (s_cloud_service == 1) {
         snprintf(config->asr_url, sizeof(config->asr_url), "%s", url);
         snprintf(config->asr_api_key, sizeof(config->asr_api_key), "%s", key);
@@ -1796,11 +1860,18 @@ static void open_cloud(void)
         lv_obj_add_event_cb(s_cloud_url, cloud_input_event, LV_EVENT_CLICKED, NULL);
         s_cloud_model_label = app_label(s_cloud_page, "模型", 16, 288);
         s_cloud_model = lv_textarea_create(s_cloud_page);
-        ui_obj_set_size(s_cloud_model, 448, 56);
+        ui_obj_set_size(s_cloud_model, 280, 56);
         ui_obj_set_pos(s_cloud_model, 16, 320);
         lv_textarea_set_one_line(s_cloud_model, true);
         lv_textarea_set_max_length(s_cloud_model, 63);
         lv_obj_add_event_cb(s_cloud_model, cloud_input_event, LV_EVENT_CLICKED, NULL);
+        s_cloud_context_label = app_label(s_cloud_page, "上下文 / KiB", 312, 288);
+        s_cloud_context = lv_textarea_create(s_cloud_page);
+        ui_obj_set_size(s_cloud_context, 152, 56);
+        ui_obj_set_pos(s_cloud_context, 312, 320);
+        lv_textarea_set_one_line(s_cloud_context, true);
+        lv_textarea_set_max_length(s_cloud_context, 3);
+        lv_obj_add_event_cb(s_cloud_context, cloud_input_event, LV_EVENT_CLICKED, NULL);
         s_cloud_key = lv_textarea_create(s_cloud_page);
         ui_obj_set_size(s_cloud_key, 448, 64);
         ui_obj_set_pos(s_cloud_key, 16, 388);
@@ -1810,7 +1881,8 @@ static void open_cloud(void)
         lv_obj_add_event_cb(s_cloud_key, cloud_input_event, LV_EVENT_CLICKED, NULL);
         s_cloud_test_button = app_button(s_cloud_page, "测试连接", 16, 472, ACTION_CLOUD_TEST);
         ui_obj_set_size(s_cloud_test_button, 220, 48);
-        ui_obj_set_size(app_button(s_cloud_page, "保存", 244, 472, ACTION_CLOUD_SAVE), 220, 48);
+        s_cloud_save_button = app_button(s_cloud_page, "保存", 244, 472, ACTION_CLOUD_SAVE);
+        ui_obj_set_size(s_cloud_save_button, 220, 48);
         s_cloud_status = app_label(s_cloud_page, "更换地址后，请重新确认凭据。测试仅验证当前服务。", 16, 532);
         ui_obj_set_size(s_cloud_status, 448, 48);
         lv_label_set_long_mode(s_cloud_status, LV_LABEL_LONG_WRAP);
@@ -1911,11 +1983,9 @@ static void wifi_refresh_list(void)
     char *cursor = s_wifi_scan_buffer;
     while (*cursor && s_wifi_name_count < WIFI_ROW_LIMIT) {
         char *end = strchr(cursor, '\n');
-        if (end) {
-            *end = '\0';
-        }
-        if (*cursor) {
-            snprintf(s_wifi_names[s_wifi_name_count], sizeof(s_wifi_names[0]), "%.*s", 32, cursor);
+        size_t len = end ? (size_t)(end - cursor) : strlen(cursor);
+        if (len) {
+            snprintf(s_wifi_names[s_wifi_name_count], sizeof(s_wifi_names[0]), "%.*s", (int)len, cursor);
             app_row(s_wifi_list, s_wifi_names[s_wifi_name_count], "点击配置并连接",
                     s_wifi_name_count * 84, ACTION_WIFI_ROW_BASE + s_wifi_name_count);
             ++s_wifi_name_count;
@@ -1928,6 +1998,7 @@ static void wifi_refresh_list(void)
     if (!s_wifi_name_count) {
         app_label(s_wifi_list, "没有找到网络，点击重新扫描", 16, 12);
     }
+    ESP_LOGI(TAG, "WiFi UI rows=%d", s_wifi_name_count);
 }
 
 static void open_wifi_credentials(const char *ssid)
@@ -2273,9 +2344,9 @@ static void open_editor_tools(void)
 {
     if (!s_editor_tools_page) {
         s_editor_tools_page = app_page("编辑工具", false, ACTION_EDITOR_SHOW);
-        const char *labels[] = {"撤销", "重做", "左移", "右移", "复制", "剪切", "粘贴", "删除", "附加"};
-        const uintptr_t actions[] = {50, 51, 56, 57, 52, 53, 54, 58, 59};
-        for (int i = 0; i < 9; ++i) {
+        const char *labels[] = {"撤销", "重做", "复制", "剪切", "粘贴", "删除", "附加"};
+        const uintptr_t actions[] = {50, 51, 52, 53, 54, 58, 59};
+        for (int i = 0; i < 7; ++i) {
             ui_obj_set_size(app_button(s_editor_tools_page, labels[i], 16 + (i % 3) * 152,
                                        112 + (i / 3) * 60, actions[i]), 144, 48);
         }
@@ -2328,6 +2399,8 @@ static esp_err_t open_editor(const char *path)
     ui_obj_set_size(app_button(s_editor, "选择文本", 168, 432, 55), 144, 48);
     ui_obj_set_size(app_button(s_editor, "编辑工具", 320, 432, ACTION_EDITOR_TOOLS), 144, 48);
     ui_obj_set_size(app_button(s_editor, "附加选区", 16, 492, 59), 220, 48);
+    ui_obj_set_size(app_button(s_editor, "左移", 244, 492, 56), 106, 48);
+    ui_obj_set_size(app_button(s_editor, "右移", 358, 492, 57), 106, 48);
     ESP_LOGI(TAG, "Editor text created");
     app_keyboard_configure(s_editor, text, 0, 540, 260, false);
     ESP_LOGI(TAG, "Editor keyboard created");
@@ -2526,9 +2599,7 @@ static void app_action(lv_event_t *event)
             break;
         }
         case ACTION_CONTEXT:
-            if (s_context_button) {
-                lv_label_set_text_fmt(lv_obj_get_child(s_context_button, 0), "上下文 %d%%", agent_context_usage_percent());
-            }
+            chat_context_update();
             break;
         case ACTION_CURSOR_LEFT:
         case ACTION_CURSOR_RIGHT: {
@@ -3108,7 +3179,7 @@ static void app_action(lv_event_t *event)
                 s_chat_attachment = NULL;
                 s_composer_new = false;
                 open_chat();
-                lv_textarea_add_text(s_chat_history, "You: ");
+                chat_append_role("User");
                 lv_textarea_add_text(s_chat_history, prompt);
                 lv_textarea_add_text(s_chat_history, "\n");
                 lv_textarea_set_text(s_chat_input, "");
@@ -3170,6 +3241,36 @@ static lv_obj_t *app_button(lv_obj_t *parent, const char *text, int x, int y, ui
     return button;
 }
 
+static void chat_stream_update(void)
+{
+    uint32_t stream_revision = agent_stream_revision();
+    if (!s_chat_history || stream_revision == s_chat_stream_revision) {
+        return;
+    }
+    uint32_t new_revision = agent_stream_snapshot(s_chat_stream_buffer, sizeof(s_chat_stream_buffer));
+    if (!s_chat_agent_started) {
+        chat_append_role("Agent");
+        s_chat_agent_started = true;
+    }
+    size_t len = strlen(s_chat_stream_buffer);
+    if (len > s_chat_stream_len) {
+        lv_textarea_add_text(s_chat_history, s_chat_stream_buffer + s_chat_stream_len);
+    }
+    s_chat_stream_len = len;
+    s_chat_stream_revision = new_revision;
+    ESP_LOGI(TAG, "Chat stream revision=%u bytes=%u", (unsigned)new_revision, (unsigned)len);
+    lv_textarea_set_cursor_pos(s_chat_history, LV_TEXTAREA_CURSOR_LAST);
+}
+
+static void chat_stream_timer(lv_timer_t *timer)
+{
+    (void)timer;
+    chat_stream_update();
+    if (s_chat && lv_screen_active() == s_chat && lv_tick_get() - s_chat_context_updated_ms >= 5000) {
+        chat_context_update();
+    }
+}
+
 void app_ui_init(void)
 {
     if (s_ready || !lvgl_port_lock(0)) {
@@ -3198,6 +3299,7 @@ void app_ui_init(void)
     app_screen_load(s_home);
     s_ready = true;
     app_refresh_chrome();
+    lv_timer_create(chat_stream_timer, 200, NULL);
     lvgl_port_unlock();
 }
 
@@ -3245,6 +3347,27 @@ esp_err_t app_ui_test_open_page(const char *page)
     } else if (!strcmp(page, "CLOUD_TEST_CLICK")) {
         open_cloud();
         ret = cloud_test_start();
+    } else if (!strcmp(page, "CLOUD_SAVE_CLICK")) {
+        open_cloud();
+        lv_obj_send_event(s_cloud_save_button, LV_EVENT_CLICKED, NULL);
+    } else if (!strcmp(page, "CLOUD_KEYBOARD_CYCLE")) {
+        open_cloud();
+        app_chrome_t *chrome = lv_obj_get_user_data(s_cloud_page);
+        lv_obj_send_event(s_cloud_context, LV_EVENT_CLICKED, NULL);
+        if (!s_shared_keyboard || lv_obj_has_flag(s_shared_keyboard, LV_OBJ_FLAG_HIDDEN) || chrome->keyboard_hidden) {
+            ret = ESP_FAIL;
+        } else {
+            lv_obj_send_event(s_shared_keyboard, LV_EVENT_READY, NULL);
+            if (!lv_obj_has_flag(s_shared_keyboard, LV_OBJ_FLAG_HIDDEN) || !chrome->keyboard_hidden) {
+                ret = ESP_FAIL;
+            } else {
+                lv_obj_send_event(s_cloud_context, LV_EVENT_CLICKED, NULL);
+                lv_obj_send_event(s_shared_keyboard, LV_EVENT_CANCEL, NULL);
+                if (!lv_obj_has_flag(s_shared_keyboard, LV_OBJ_FLAG_HIDDEN) || !chrome->keyboard_hidden) {
+                    ret = ESP_FAIL;
+                }
+            }
+        }
     } else if (!strcmp(page, "CLOUD_VOICE")) {
         open_cloud();
         cloud_select_service(1);
@@ -3462,8 +3585,11 @@ void app_ui_poll(void)
             }
             if (lv_screen_active() == s_wifi_page) {
                 open_wifi();
-                lv_label_set_text(s_wifi_status, last_wifi_job_state == 2 ? "扫描完成" :
-                                  last_wifi_job_state == 4 ? "连接成功" : esp_err_to_name(s_wifi_job_result));
+                if (last_wifi_job_state == 2) {
+                    lv_label_set_text_fmt(s_wifi_status, "扫描完成 · 显示 %u 个网络", s_wifi_name_count);
+                } else {
+                    lv_label_set_text(s_wifi_status, last_wifi_job_state == 4 ? "连接成功" : esp_err_to_name(s_wifi_job_result));
+                }
             } else if (lv_screen_active() == s_wifi_credentials_page) {
                 if (last_wifi_job_state == 4) {
                     open_wifi();
@@ -3595,6 +3721,10 @@ void app_ui_poll(void)
             lvgl_port_unlock();
         }
     }
+    if (agent_stream_revision() != s_chat_stream_revision && lvgl_port_lock(0)) {
+        chat_stream_update();
+        lvgl_port_unlock();
+    }
     int current_agent_state = agent_state();
     if (current_agent_state != s_agent_last_state) {
         s_agent_last_state = current_agent_state;
@@ -3604,8 +3734,14 @@ void app_ui_poll(void)
                 app_page_set_title(s_chat, agent_session_id());
                 lv_label_set_text_fmt(s_chat_context, "%s / %s", workspace_name(), agent_session_id());
                 if (s_chat_history) {
-                    lv_textarea_add_text(s_chat_history, "Agent: ");
-                    lv_textarea_add_text(s_chat_history, agent_result());
+                    if (!s_chat_agent_started) {
+                        chat_append_role("Agent");
+                        lv_textarea_add_text(s_chat_history, agent_result());
+                        s_chat_agent_started = true;
+                    } else if (current_agent_state != 2) {
+                        lv_textarea_add_text(s_chat_history, "\n\n");
+                        lv_textarea_add_text(s_chat_history, agent_result());
+                    }
                     lv_textarea_add_text(s_chat_history, "\n");
                 }
                 lvgl_port_unlock();

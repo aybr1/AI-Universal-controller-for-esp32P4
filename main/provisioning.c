@@ -164,6 +164,8 @@ static void handle_command(char *line)
         ret = agent_set_mode(atoi(argument));
     } else if (!strcmp(line, "AGENT_CANCEL")) {
         ret = agent_cancel();
+    } else if (!strcmp(line, "STREAM_SELFTEST")) {
+        ret = cloud_stream_selftest();
     } else if (!strcmp(line, "WIFI_TEST")) {
         cloud_config_t config;
         ret = cloud_config_load(&config);

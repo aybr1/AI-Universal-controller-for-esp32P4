@@ -20,7 +20,10 @@ typedef struct {
     char fetch_api_key[192];
     bool allow_program_ai;
     int max_program_ai_calls;
+    int context_limit;
 } cloud_config_t;
+
+typedef void (*cloud_delta_callback_t)(const char *delta, void *user_data);
 
 void cloud_config_init(void);
 esp_err_t cloud_config_load(cloud_config_t *config);
@@ -33,10 +36,13 @@ void cloud_config_clear(cloud_config_t *config);
 
 esp_err_t cloud_chat(const cloud_config_t *config, const char *prompt, char **answer);
 cJSON *cloud_agent_call(const cloud_config_t *config, cJSON *messages, cJSON *tools);
+cJSON *cloud_agent_call_stream(const cloud_config_t *config, cJSON *messages, cJSON *tools,
+                               cloud_delta_callback_t callback, void *user_data);
 esp_err_t cloud_search(const cloud_config_t *config, const char *query, char **result);
 esp_err_t cloud_fetch(const cloud_config_t *config, const char *url, char **result);
 esp_err_t cloud_asr(const cloud_config_t *config, const uint8_t *wav, size_t wav_len, char **transcript);
 const char *cloud_last_error(void);
+esp_err_t cloud_stream_selftest(void);
 
 esp_err_t agent_start(const char *prompt);
 esp_err_t agent_cancel(void);
@@ -53,3 +59,5 @@ char *agent_history_text(void);
 esp_err_t agent_compact_start(void);
 int agent_state(void);
 const char *agent_result(void);
+uint32_t agent_stream_revision(void);
+uint32_t agent_stream_snapshot(char *buffer, size_t size);

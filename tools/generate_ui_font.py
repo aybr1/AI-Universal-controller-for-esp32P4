@@ -4,6 +4,17 @@ from pathlib import Path
 import subprocess
 
 
+def gb2312_characters():
+    characters = set()
+    for lead in range(0xA1, 0xFF):
+        for trail in range(0xA1, 0xFF):
+            try:
+                characters.add(bytes((lead, trail)).decode("gb2312"))
+            except UnicodeDecodeError:
+                pass
+    return characters
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--font", type=Path, required=True)
@@ -11,7 +22,9 @@ def main():
     parser.add_argument("--size", type=int, default=16)
     parser.add_argument("--font-name", default="controller_font_noto_16")
     parser.add_argument("--fallback", default="lv_font_source_han_sans_sc_16_cjk")
-    parser.add_argument("--ascii-only", action="store_true")
+    coverage = parser.add_mutually_exclusive_group()
+    coverage.add_argument("--ascii-only", action="store_true")
+    coverage.add_argument("--gb2312", action="store_true")
     args = parser.parse_args()
     root = Path(__file__).resolve().parent.parent
     characters = set()
@@ -19,6 +32,8 @@ def main():
         for pattern in patterns:
             for path in base.rglob(pattern):
                 characters.update(path.read_text(encoding="utf-8"))
+    if args.gb2312:
+        characters.update(gb2312_characters())
     symbols = "" if args.ascii_only else "".join(sorted(char for char in characters if ord(char) >= 0x7F))
     converter = root / "tools/font_converter/node_modules/lv_font_conv/lv_font_conv.js"
     node = root / "tools/node/bin/node"

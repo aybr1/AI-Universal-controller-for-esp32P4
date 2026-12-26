@@ -45,7 +45,135 @@ typedef struct {
     char *data;
     size_t len;
     bool truncated;
+    bool streaming;
+    size_t parse_pos;
+    char *content;
+    size_t content_len;
+    cJSON *tool_calls;
+    cloud_delta_callback_t callback;
+    void *callback_data;
 } response_t;
+
+static void response_dispose_stream(response_t *response)
+{
+    free(response->content);
+    response->content = NULL;
+    cJSON_Delete(response->tool_calls);
+    response->tool_calls = NULL;
+}
+
+static void json_set_string(cJSON *object, const char *name, const char *value)
+{
+    cJSON_DeleteItemFromObject(object, name);
+    cJSON_AddStringToObject(object, name, value);
+}
+
+static void stream_tool_call(response_t *response, cJSON *delta)
+{
+    int index = cJSON_GetNumberValue(cJSON_GetObjectItemCaseSensitive(delta, "index"));
+    cJSON *call = cJSON_GetArrayItem(response->tool_calls, index);
+    if (!call) {
+        call = cJSON_CreateObject();
+        cJSON_AddItemToArray(response->tool_calls, call);
+    }
+    const char *id = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(delta, "id"));
+    const char *type = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(delta, "type"));
+    if (id) {
+        json_set_string(call, "id", id);
+    }
+    if (type) {
+        json_set_string(call, "type", type);
+    }
+    cJSON *function = cJSON_GetObjectItemCaseSensitive(delta, "function");
+    if (!cJSON_IsObject(function)) {
+        return;
+    }
+    cJSON *target = cJSON_GetObjectItemCaseSensitive(call, "function");
+    if (!cJSON_IsObject(target)) {
+        target = cJSON_CreateObject();
+        cJSON_AddItemToObject(call, "function", target);
+    }
+    const char *name = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(function, "name"));
+    const char *arguments = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(function, "arguments"));
+    if (name) {
+        json_set_string(target, "name", name);
+    }
+    if (arguments) {
+        const char *previous = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(target, "arguments"));
+        size_t previous_len = previous ? strlen(previous) : 0;
+        size_t arguments_len = strlen(arguments);
+        char *combined = malloc(previous_len + arguments_len + 1);
+        if (!combined) {
+            response->truncated = true;
+            return;
+        }
+        if (previous) {
+            memcpy(combined, previous, previous_len);
+        }
+        memcpy(combined + previous_len, arguments, arguments_len + 1);
+        json_set_string(target, "arguments", combined);
+        free(combined);
+    }
+}
+
+static void stream_delta(response_t *response, cJSON *root)
+{
+    cJSON *choices = cJSON_GetObjectItemCaseSensitive(root, "choices");
+    cJSON *delta = cJSON_GetObjectItemCaseSensitive(cJSON_GetArrayItem(choices, 0), "delta");
+    const char *content = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(delta, "content"));
+    if (content && *content) {
+        size_t len = strlen(content);
+        size_t room = RESPONSE_LIMIT - response->content_len;
+        size_t copy = len < room ? len : room;
+        memcpy(response->content + response->content_len, content, copy);
+        response->content_len += copy;
+        response->content[response->content_len] = '\0';
+        if (copy != len) {
+            response->truncated = true;
+        }
+        if (response->callback) {
+            response->callback(content, response->callback_data);
+        }
+    }
+    cJSON *calls = cJSON_GetObjectItemCaseSensitive(delta, "tool_calls");
+    cJSON *call;
+    cJSON_ArrayForEach(call, calls) {
+        stream_tool_call(response, call);
+    }
+}
+
+static void stream_lines(response_t *response)
+{
+    while (response->parse_pos < response->len) {
+        char *start = response->data + response->parse_pos;
+        char *newline = memchr(start, '\n', response->len - response->parse_pos);
+        if (!newline) {
+            return;
+        }
+        size_t line_len = (size_t)(newline - start);
+        response->parse_pos += line_len + 1;
+        if (line_len && start[line_len - 1] == '\r') {
+            --line_len;
+        }
+        if (line_len < 5 || memcmp(start, "data:", 5)) {
+            continue;
+        }
+        start += 5;
+        line_len -= 5;
+        if (line_len && *start == ' ') {
+            ++start;
+            --line_len;
+        }
+        if (line_len == 6 && !memcmp(start, "[DONE]", 6)) {
+            continue;
+        }
+        cJSON *root = cJSON_ParseWithLength(start, line_len);
+        if (root) {
+            stream_delta(response, root);
+            cJSON_Delete(root);
+        }
+    }
+}
 
 static esp_err_t http_event(esp_http_client_event_t *event)
 {
@@ -58,6 +186,14 @@ static esp_err_t http_event(esp_http_client_event_t *event)
         response->data[response->len] = '\0';
         if (copy != event->data_len) {
             response->truncated = true;
+        }
+        if (response->streaming) {
+            stream_lines(response);
+            if (response->parse_pos) {
+                response->len -= response->parse_pos;
+                memmove(response->data, response->data + response->parse_pos, response->len + 1);
+                response->parse_pos = 0;
+            }
         }
     }
     return ESP_OK;
@@ -188,6 +324,52 @@ cJSON *cloud_agent_call(const cloud_config_t *config, cJSON *messages, cJSON *to
     return copy;
 }
 
+cJSON *cloud_agent_call_stream(const cloud_config_t *config, cJSON *messages, cJSON *tools,
+                               cloud_delta_callback_t callback, void *user_data)
+{
+    cJSON *body = cJSON_CreateObject();
+    cJSON_AddStringToObject(body, "model", config->model[0] ? config->model : "deepseek-flash");
+    cJSON_AddItemToObject(body, "messages", cJSON_Duplicate(messages, true));
+    cJSON_AddBoolToObject(body, "stream", true);
+    if (tools) {
+        cJSON_AddItemToObject(body, "tools", cJSON_Duplicate(tools, true));
+        cJSON_AddStringToObject(body, "tool_choice", "auto");
+        ESP_LOGI(TAG, "LLM tools=%d, streaming with default thinking mode", cJSON_GetArraySize(tools));
+    }
+    response_t response = {
+        .streaming = true,
+        .callback = callback,
+        .callback_data = user_data,
+        .content = heap_caps_calloc(1, RESPONSE_LIMIT + 1, MALLOC_CAP_SPIRAM),
+        .tool_calls = cJSON_CreateArray(),
+    };
+    if (!response.content || !response.tool_calls) {
+        cJSON_Delete(body);
+        response_dispose_stream(&response);
+        snprintf(s_last_error, sizeof(s_last_error), "OUT_OF_MEMORY");
+        return NULL;
+    }
+    esp_err_t ret = cloud_post(config, "/chat/completions", body, &response, NULL, NULL);
+    cJSON_Delete(body);
+    if (ret != ESP_OK) {
+        response_dispose_stream(&response);
+        return NULL;
+    }
+    free(response.data);
+    cJSON *message = cJSON_CreateObject();
+    if (message) {
+        cJSON_AddStringToObject(message, "role", "assistant");
+        cJSON_AddStringToObject(message, "content", response.content);
+        if (cJSON_GetArraySize(response.tool_calls)) {
+            cJSON_AddItemToObject(message, "tool_calls", response.tool_calls);
+            response.tool_calls = NULL;
+        }
+    }
+    response_dispose_stream(&response);
+    snprintf(s_last_error, sizeof(s_last_error), "%s", message ? "NONE" : "OUT_OF_MEMORY");
+    return message;
+}
+
 esp_err_t cloud_chat(const cloud_config_t *config, const char *prompt, char **answer)
 {
     cJSON *messages = cJSON_CreateArray();
@@ -240,6 +422,49 @@ esp_err_t cloud_fetch(const cloud_config_t *config, const char *url, char **resu
     *result = response.data;
     snprintf(s_last_error, sizeof(s_last_error), "NONE");
     return ESP_OK;
+}
+
+esp_err_t cloud_stream_selftest(void)
+{
+    response_t response = {
+        .streaming = true,
+        .data = heap_caps_calloc(1, RESPONSE_LIMIT + 1, MALLOC_CAP_SPIRAM),
+        .content = heap_caps_calloc(1, RESPONSE_LIMIT + 1, MALLOC_CAP_SPIRAM),
+    };
+    if (!response.data || !response.content) {
+        free(response.data);
+        response_dispose_stream(&response);
+        return ESP_ERR_NO_MEM;
+    }
+    esp_err_t result = ESP_OK;
+    size_t total = 0;
+    for (int i = 0; i < 6000 && result == ESP_OK; ++i) {
+        char chunk[96];
+        int len = snprintf(chunk, sizeof(chunk), "data: {\"choices\":[{\"delta\":{\"content\":\"abcdefgh\"}}]}\r\n");
+        int split = len / 2;
+        esp_http_client_event_t event = {
+            .event_id = HTTP_EVENT_ON_DATA,
+            .user_data = &response,
+            .data = chunk,
+            .data_len = split,
+        };
+        http_event(&event);
+        event.data = chunk + split;
+        event.data_len = len - split;
+        http_event(&event);
+        total += len;
+        if (response.truncated || response.len >= sizeof(chunk)) {
+            result = ESP_FAIL;
+        }
+    }
+    if (total <= RESPONSE_LIMIT || response.len != 0 || response.content_len != 6000 * 8 || response.truncated) {
+        result = ESP_FAIL;
+    }
+    ESP_LOGI(TAG, "Stream parser selftest: raw=%u content=%u retained=%u result=%s",
+             (unsigned)total, (unsigned)response.content_len, (unsigned)response.len, esp_err_to_name(result));
+    free(response.data);
+    response_dispose_stream(&response);
+    return result;
 }
 
 static esp_err_t cloud_asr_unlocked(const cloud_config_t *config, const uint8_t *wav, size_t wav_len, char **transcript)

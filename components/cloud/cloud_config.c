@@ -124,6 +124,11 @@ esp_err_t cloud_config_load(cloud_config_t *config)
         copy_string(config->fetch_url, sizeof(config->fetch_url), profile, "fetch_url");
         copy_string(config->fetch_api_key, sizeof(config->fetch_api_key), profile, "fetch_api_key");
     }
+    config->context_limit = 64 * 1024;
+    cJSON *context_limit = cJSON_GetObjectItemCaseSensitive(profile, "context_limit_kib");
+    if (cJSON_IsNumber(context_limit) && context_limit->valueint >= 16 && context_limit->valueint <= 256) {
+        config->context_limit = context_limit->valueint * 1024;
+    }
     cJSON *allow = cJSON_GetObjectItemCaseSensitive(root, "allow_program_ai");
     config->allow_program_ai = cJSON_IsTrue(allow);
     cJSON *limit = cJSON_GetObjectItemCaseSensitive(root, "max_program_ai_calls");
@@ -194,6 +199,8 @@ esp_err_t cloud_config_save_profile(const cloud_config_t *config)
     set_string(profile, "search_api_key", config->search_api_key);
     set_string(profile, "fetch_url", config->fetch_url);
     set_string(profile, "fetch_api_key", config->fetch_api_key);
+    cJSON_DeleteItemFromObject(profile, "context_limit_kib");
+    cJSON_AddNumberToObject(profile, "context_limit_kib", config->context_limit > 0 ? config->context_limit / 1024 : 64);
     return write_json("/sdcard/system/config/credentials.json", root);
 }
 
