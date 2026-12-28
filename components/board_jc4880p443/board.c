@@ -39,6 +39,60 @@ static sdmmc_card_t *s_sdcard;
 static sd_pwr_ctrl_handle_t s_sd_power;
 static bool s_internal_mounted;
 
+static const board_pin_resource_t s_pin_resources[] = {
+    {20, "JP1-10", BOARD_PIN_DIGITAL | BOARD_PIN_PWM | BOARD_PIN_ADC, 0, 4, 1},
+    {26, "RS485-R", BOARD_PIN_UART, -1, -1, -1},
+    {27, "JP1-12 / RS485-T", BOARD_PIN_DIGITAL | BOARD_PIN_UART, -1, -1, -1},
+    {28, "JP1-17", BOARD_PIN_DIGITAL | BOARD_PIN_PWM, -1, -1, 2},
+    {29, "JP1-14", BOARD_PIN_DIGITAL | BOARD_PIN_PWM, -1, -1, 3},
+    {34, "JP1-15", BOARD_PIN_DIGITAL | BOARD_PIN_PWM, -1, -1, 4},
+    {49, "JP1-11", BOARD_PIN_DIGITAL | BOARD_PIN_PWM | BOARD_PIN_ADC, 1, 0, 5},
+    {50, "JP1-9", BOARD_PIN_DIGITAL | BOARD_PIN_PWM | BOARD_PIN_ADC, 1, 1, 6},
+    {51, "JP1-7", BOARD_PIN_DIGITAL | BOARD_PIN_PWM | BOARD_PIN_ADC, 1, 2, 7},
+    {52, "JP1-5", BOARD_PIN_DIGITAL | BOARD_PIN_ADC, 1, 3, -1},
+};
+
+static const board_peripheral_pins_t s_peripheral_pins = {
+    .i2c_sda = 20,
+    .i2c_scl = 28,
+    .spi_sck = 34,
+    .spi_mosi = 29,
+    .spi_miso = 28,
+};
+
+static const board_uart_config_t s_uart_config = {
+    .port = UART_NUM_1,
+    .tx = 27,
+    .rx = 26,
+    .mode = UART_MODE_RS485_HALF_DUPLEX,
+};
+
+const board_pin_resource_t *board_pin_resources(size_t *count)
+{
+    *count = sizeof(s_pin_resources) / sizeof(s_pin_resources[0]);
+    return s_pin_resources;
+}
+
+const board_pin_resource_t *board_pin_resource(int pin)
+{
+    for (size_t i = 0; i < sizeof(s_pin_resources) / sizeof(s_pin_resources[0]); ++i) {
+        if (s_pin_resources[i].pin == pin) {
+            return &s_pin_resources[i];
+        }
+    }
+    return NULL;
+}
+
+const board_peripheral_pins_t *board_peripheral_pins(void)
+{
+    return &s_peripheral_pins;
+}
+
+const board_uart_config_t *board_uart_config(void)
+{
+    return &s_uart_config;
+}
+
 static const st7701_lcd_init_cmd_t s_lcd_init_cmds[] = {
     {0xFF, (uint8_t[]){0x77, 0x01, 0x00, 0x00, 0x13}, 5, 0},
     {0xEF, (uint8_t[]){0x08}, 1, 0},

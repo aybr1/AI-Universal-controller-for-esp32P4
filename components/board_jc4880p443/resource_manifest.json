@@ -1,8 +1,8 @@
 {
-  "schema": 1,
+  "schema": 2,
   "board": "JC4880P443C_I_W",
   "hardware_revision": "V3",
-  "status": "hardware-bring-up",
+  "status": "restricted-user-peripherals",
   "resources": [
     {"name": "lcd", "kind": "mipi-dsi", "owner": "system", "pins": [5, 23], "note": "ST7701S reset and backlight; DSI lanes are dedicated"},
     {"name": "system-i2c", "kind": "i2c", "owner": "system", "controller": 1, "pins": [7, 8], "devices": ["GT911", "ES8311"]},
@@ -10,11 +10,22 @@
     {"name": "audio", "kind": "i2s", "owner": "system", "pins": [9, 10, 11, 12, 13, 48], "driver": "ES8311"},
     {"name": "sd", "kind": "sdmmc", "owner": "system", "slot": 0, "pins": [39, 40, 41, 42, 43, 44], "width": 4},
     {"name": "c6-hosted", "kind": "sdio", "owner": "system", "slot": 1, "pins": [14, 15, 16, 17, 18, 19, 54]},
-    {"name": "rs485", "kind": "uart", "owner": "conditional", "pins": [26, 27], "note": "Requires board-level DE/receive-enable verification before opening"},
     {"name": "boot", "kind": "button", "owner": "system", "pins": [35]},
-    {"name": "development-gpio", "kind": "gpio", "owner": "conditional", "pins": [2, 3], "note": "Runtime development policy only; external connector and electrical feedback are not yet acceptance-tested"}
+    {"name": "user-gpio", "kind": "gpio", "owner": "authorized-user", "pins": [20, 27, 28, 29, 34, 49, 50, 51, 52], "note": "JP1 expansion; GPIO27 is also RS485 TX. Other GPIO numbers are reserved"},
+    {"name": "user-pwm", "kind": "pwm", "owner": "authorized-user", "pins": [20, 28, 29, 34, 49, 50, 51], "timer_channels": "LEDC channels 1-7, timers 1-7; channel/timer 0 reserved for backlight"},
+    {"name": "user-adc", "kind": "adc", "owner": "authorized-user", "channels": [{"pin": 20, "unit": 1, "channel": 4}, {"pin": 49, "unit": 2, "channel": 0}, {"pin": 50, "unit": 2, "channel": 1}, {"pin": 51, "unit": 2, "channel": 2}, {"pin": 52, "unit": 2, "channel": 3}], "attenuation": "12 dB", "note": "Raw samples only; connector voltage limits require external circuit verification"},
+    {"name": "user-i2c", "kind": "i2c-master", "owner": "authorized-user", "controller": 0, "sda": 20, "scl": 28, "frequency_hz": [10000, 1000000], "transfer_limit": 1024},
+    {"name": "user-spi", "kind": "spi-master", "owner": "authorized-user", "host": "SPI2", "sck": 34, "mosi": 29, "miso": 28, "frequency_hz": [1000, 10000000], "transfer_limit": 1024, "note": "No hardware CS; use an authorized GPIO output for CS"},
+    {"name": "user-uart", "kind": "uart", "owner": "authorized-user", "controller": 1, "tx": 27, "rx": 26, "mode": "rs485-half-duplex", "connector": "J4 A/B and J5", "note": "Board-specific MAX485 automatic direction; 8 data bits, optional parity, 1/2 stop bits"}
   ],
-  "default_gpio_stop_state": "input",
+  "authorization": {
+    "read": 1,
+    "write": 2,
+    "normal_default": "no grants after boot self-test",
+    "revoke": "close the active peripheral and release all pins it owns",
+    "reserved_or_conflicting_access": "denied"
+  },
+  "default_gpio_stop_state": "input-floating",
   "credentials": {
     "path": "/sdcard/system/config/credentials.json",
     "agent_read": false,

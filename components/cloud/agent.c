@@ -18,6 +18,7 @@
 #define TOOL_RESULT_LIMIT (16 * 1024)
 #define AGENT_TOOL_ROUNDS 20
 static const char *TAG = "agent";
+extern const char agent_micropython_api[] asm("_binary_AGENT_MICROPYTHON_md_start");
 static char *s_prompt;
 static char *s_result;
 static volatile int s_state;
@@ -56,6 +57,21 @@ static void agent_stream_delta(const char *delta, void *user_data)
 {
     (void)user_data;
     agent_stream_append(delta);
+}
+
+static void append_system_text(char *buffer, size_t size, const char *text)
+{
+    size_t used = strlen(buffer);
+    if (used >= size - 1) {
+        return;
+    }
+    size_t len = strlen(text);
+    size_t room = size - used - 1;
+    if (len > room) {
+        len = room;
+    }
+    memcpy(buffer + used, text, len);
+    buffer[used + len] = '\0';
 }
 
 uint32_t agent_stream_revision(void)
@@ -258,7 +274,7 @@ static char *execute_tool(const cloud_config_t *config, const char *name, cJSON 
         return strdup(controller_gpio_set(pin, value) == ESP_OK ? "GPIO_SET_OK" : "ERROR: reserved or unauthorized GPIO");
     }
     if (!strcmp(name, "resources")) {
-        char auth[512];
+        char auth[2048];
         controller_authorization_status(auth, sizeof(auth));
         const char *manifest = board_resource_manifest();
         size_t size = strlen(manifest) + strlen(auth) + 128;
@@ -449,26 +465,39 @@ static void agent_task(void *arg)
         messages = cJSON_CreateArray();
     }
     char *project_notes = workspace_read_relative("AGENTS.md");
-    char auth[512];
+    char auth[2048];
     controller_authorization_status(auth, sizeof(auth));
     const char *generic =
         "You are a device development agent. Use tools when needed. After run_file, use wait_output and inspect real results. "
         "If a run fails, read the actual exception, fix its root cause in the responsible file, and test again. "
         "Never treat catching an exception, printing a diagnostic, or repeating the same failing run as a fix; preserve the requested success behavior. "
         "Distinguish queued, running, exited and observed hardware results. "
-        "Keep responses concise and never request or print credentials.\n"
-        "Available Python modules: controller, panel, ai, json, os, time, gc, random, _thread, traceback. "
-        "Panel API: panel.add(TYPE, optional_text) supports LABEL, BUTTON, SWITCH, SLIDER, INPUT, DROPDOWN, PROGRESS, LOG; "
-        "widget methods are id(), set_text(value), get_text(), set_value(value), get_value(); "
-        "panel.poll() returns (id, value) or None, panel.clear() removes widgets. Arguments are positional, not keywords. "
-        "For caught exceptions use traceback.print_exception(exc); it prints the real file, line, call stack, type and value. "
-        "Do not import machine, network, esp32, uctypes or other unregistered modules; direct register access is prohibited.\n";
+        "If a peripheral operation returns EACCES, unauthorized, revoked or permission denied, stop retrying that hardware operation. "
+        "Tell the user the exact pin and read/write access required, and ask them to open 工程设置 -> 硬件授权 and tap 授权 on that pin's row. "
+        "Do not request autonomous mode when a single resource grant is sufficient. Continue only after the user confirms authorization, then verify the current grant with resources. "
+        "Treat missing authorization as a user-action requirement, not a code defect; do not claim that hardware was controlled before verification. "
+        "Keep responses concise and never request or print credentials.\n";
     static const char *mode_names[] = {"conversation read-only", "development", "debug"};
-    size_t system_size = strlen(generic) + strlen(board_agent_instructions()) + strlen(auth) + (project_notes ? strlen(project_notes) : 0) + 96;
+    size_t system_size = strlen(generic) + strlen(agent_micropython_api) + strlen(board_agent_instructions()) +
+                         strlen(auth) + (project_notes ? strlen(project_notes) : 0) + 128;
+    if (system_size > 32768) {
+        system_size = 32768;
+    }
     char *system_text = heap_caps_malloc(system_size, MALLOC_CAP_SPIRAM);
     if (system_text) {
-        snprintf(system_text, system_size, "%s\nMODE:\n%s\nBOARD:\n%s\nAUTH:\n%s\nPROJECT_AGENTS:\n%s\n",
-                 generic, mode_names[s_mode], board_agent_instructions(), auth, project_notes ? project_notes : "(none)");
+        system_text[0] = '\0';
+        append_system_text(system_text, system_size, generic);
+        append_system_text(system_text, system_size, "\nMODE:\n");
+        append_system_text(system_text, system_size, mode_names[s_mode]);
+        append_system_text(system_text, system_size, "\nMICROPYTHON:\n");
+        append_system_text(system_text, system_size, agent_micropython_api);
+        append_system_text(system_text, system_size, "\nBOARD:\n");
+        append_system_text(system_text, system_size, board_agent_instructions());
+        append_system_text(system_text, system_size, "\nAUTH:\n");
+        append_system_text(system_text, system_size, auth);
+        append_system_text(system_text, system_size, "\nPROJECT_AGENTS:\n");
+        append_system_text(system_text, system_size, project_notes ? project_notes : "(none)");
+        append_system_text(system_text, system_size, "\n");
         cJSON *system = cJSON_CreateObject();
         cJSON_AddStringToObject(system, "role", "system");
         cJSON_AddStringToObject(system, "content", system_text);
@@ -694,6 +723,8 @@ const char *agent_session_id(void)
 esp_err_t agent_switch_session(const char *id)
 {
     if (s_state == 1 || s_state == 4 || !session_exists(id)) {
+        ESP_LOGW(TAG, "Session switch rejected id=%s state=%d exists=%d", id ? id : "(null)", s_state,
+                 id && session_exists(id));
         return ESP_ERR_INVALID_STATE;
     }
     snprintf(s_session_id, sizeof(s_session_id), "%s", id);

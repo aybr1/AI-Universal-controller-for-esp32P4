@@ -158,7 +158,7 @@ static void handle_command(char *line)
         ret = agent_list_sessions(sessions, sizeof(sessions));
         if (ret == ESP_OK) {
             char *history = agent_history_text();
-            ESP_LOGI(TAG, "SESSIONS_CURRENT %s HISTORY_BYTES %u\n%s", agent_session_id(),
+            ESP_LOGI(TAG, "SESSIONS_CURRENT %s AGENT_STATE %d HISTORY_BYTES %u\n%s", agent_session_id(), agent_state(),
                      history ? (unsigned)strlen(history) : 0, sessions);
             free(history);
         }
@@ -228,6 +228,57 @@ static void handle_command(char *line)
             "    print('PROGRAM_AI_ANSWER', ai.ask('Reply with exactly DEVICE_AI_OK'))\n"
             "except Exception as e:\n"
             "    print('PROGRAM_AI_ERROR', type(e).__name__)\n");
+    } else if (!strcmp(line, "HARDWARE_TEST")) {
+        ret = controller_runtime_submit(
+            "import controller,time\n"
+            "p=controller.Pin(20,controller.OUT)\n"
+            "p.on()\n"
+            "p.off()\n"
+            "assert p.value() == 0\n"
+            "try:\n"
+            "    controller.PWM(20)\n"
+            "except RuntimeError:\n"
+            "    print('PWM_CONFLICT_BLOCKED')\n"
+            "p.close()\n"
+            "pwm=controller.PWM(20,1000,0)\n"
+            "assert 900 <= pwm.freq() <= 1100\n"
+            "assert pwm.duty() == 0\n"
+            "pwm.duty(512)\n"
+            "time.sleep_ms(5)\n"
+            "assert pwm.duty() == 512\n"
+            "pwm.duty_u16(0)\n"
+            "pwm.close()\n"
+            "adc=controller.ADC(49)\n"
+            "print('ADC_SAMPLE',adc.read(4))\n"
+            "adc.close()\n"
+            "bus=controller.I2C(timeout=5)\n"
+            "print('I2C_SCAN',bus.scan())\n"
+            "try:\n"
+            "    bus.readfrom(0x08,1)\n"
+            "except (OSError,RuntimeError):\n"
+            "    print('I2C_NACK_HANDLED')\n"
+            "bus.close()\n"
+            "spi=controller.SPI()\n"
+            "assert len(spi.transfer(b'\\x00')) == 1\n"
+            "spi.close()\n"
+            "serial=controller.UART(1)\n"
+            "assert serial.any() >= 0\n"
+            "assert serial.read(0) == b''\n"
+            "assert serial.write(b'') == 0\n"
+            "serial.close()\n"
+            "try:\n"
+            "    controller.ADC(28)\n"
+            "except ValueError:\n"
+            "    print('ADC_CAPABILITY_BLOCKED')\n"
+            "peripheral=controller.PWM(20,1000,0)\n"
+            "print('HARDWARE_API_OK')\n");
+    } else if (!strcmp(line, "HARDWARE_REVOKE_TEST")) {
+        ret = controller_runtime_submit(
+            "import controller\n"
+            "try:\n"
+            "    peripheral.duty(512)\n"
+            "except (OSError,RuntimeError):\n"
+            "    print('REVOKE_PWM_BLOCKED')\n");
     } else if (!strcmp(line, "COMBO_LOAD_START")) {
         ret = controller_runtime_submit(
             "import panel,time\n"

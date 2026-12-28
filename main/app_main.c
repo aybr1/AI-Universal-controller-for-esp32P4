@@ -38,9 +38,9 @@ static const char SECURITY_SCRIPT[] =
     "    controller.Pin(7, controller.OUT)\n"
     "except OSError:\n"
     "    print('RESERVED_PIN_BLOCKED')\n"
-    "p = controller.Pin(2, controller.OUT)\n"
+    "p = controller.Pin(20, controller.OUT)\n"
     "try:\n"
-    "    controller.Pin(2, controller.OUT)\n"
+    "    controller.Pin(20, controller.OUT)\n"
     "except RuntimeError:\n"
     "    print('GPIO_CONFLICT_BLOCKED')\n"
     "p.on()\n"
@@ -126,10 +126,10 @@ static void wait_for_idle(uint32_t max_iterations)
 static void authorization_selftest(void)
 {
     ESP_ERROR_CHECK(controller_authorization_set_level(CONTROLLER_AUTH_CAUTIOUS));
-    ESP_ERROR_CHECK(controller_authorization_grant(2));
+    ESP_ERROR_CHECK(controller_authorization_grant(20));
     ESP_ERROR_CHECK(controller_runtime_submit(
         "import controller\n"
-        "p=controller.Pin(2,controller.OUT)\n"
+        "p=controller.Pin(20,controller.OUT)\n"
         "p.on()\n"
         "print('CAUTIOUS_ONCE_OK')\n"
         "try:\n"
@@ -139,35 +139,45 @@ static void authorization_selftest(void)
         "p.close()\n"));
     wait_for_idle(100);
     ESP_ERROR_CHECK(controller_authorization_set_level(CONTROLLER_AUTH_NORMAL));
-    ESP_ERROR_CHECK(controller_authorization_grant(2));
-    ESP_ERROR_CHECK(controller_runtime_submit(
-        "import controller\n"
-        "p=controller.Pin(2,controller.OUT)\n"
-        "p.on()\n"
-        "p.off()\n"
-        "print('NORMAL_REPEAT_OK')\n"
-        "p.close()\n"));
-    wait_for_idle(100);
-    ESP_ERROR_CHECK(controller_authorization_revoke(2));
+    ESP_ERROR_CHECK(controller_authorization_grant_mode(20, CONTROLLER_ACCESS_READ));
     ESP_ERROR_CHECK(controller_runtime_submit(
         "import controller\n"
         "try:\n"
-        "    controller.Pin(2,controller.OUT)\n"
+        "    controller.Pin(20,controller.OUT)\n"
+        "except OSError:\n"
+        "    print('MODE_ESCALATION_BLOCKED')\n"));
+    wait_for_idle(100);
+    ESP_ERROR_CHECK(controller_authorization_grant(20));
+    ESP_ERROR_CHECK(controller_runtime_submit(
+        "import controller\n"
+        "p=controller.Pin(20,controller.OUT)\n"
+        "p.on()\n"
+        "p.off()\n"
+        "print('NORMAL_REPEAT_OK')\n"));
+    wait_for_idle(100);
+    ESP_ERROR_CHECK(controller_authorization_revoke(20));
+    ESP_ERROR_CHECK(controller_runtime_submit(
+        "import controller\n"
+        "try:\n"
+        "    p.on()\n"
+        "except (OSError, RuntimeError):\n"
+        "    print('REVOKE_ACTIVE_BLOCKED')\n"
+        "try:\n"
+        "    controller.Pin(20,controller.OUT)\n"
         "except OSError:\n"
         "    print('REVOKE_BLOCKED')\n"));
     wait_for_idle(100);
     ESP_ERROR_CHECK(controller_authorization_set_level(CONTROLLER_AUTH_AUTONOMOUS));
     ESP_ERROR_CHECK(controller_runtime_submit(
         "import controller\n"
-        "p=controller.Pin(3,controller.OUT)\n"
+        "p=controller.Pin(28,controller.OUT)\n"
         "p.on()\n"
         "p.off()\n"
         "p.close()\n"
         "print('AUTONOMOUS_OK')\n"));
     wait_for_idle(100);
-    ESP_ERROR_CHECK(controller_authorization_revoke(3));
+    ESP_ERROR_CHECK(controller_authorization_revoke(28));
     ESP_ERROR_CHECK(controller_authorization_set_level(CONTROLLER_AUTH_NORMAL));
-    controller_runtime_grant_test_resource();
     ESP_ERROR_CHECK(controller_runtime_submit("print('AUTHORIZATION_DONE')\n"));
     wait_for_idle(20);
 }
@@ -225,6 +235,7 @@ void app_main(void)
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
 
     ESP_ERROR_CHECK(controller_runtime_start());
+    controller_resources_init();
     controller_runtime_grant_test_resource();
     ESP_ERROR_CHECK(controller_runtime_submit(DEMO_SCRIPT));
     wait_for_idle(100);

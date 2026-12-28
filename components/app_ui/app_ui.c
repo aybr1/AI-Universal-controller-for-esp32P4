@@ -96,6 +96,7 @@ enum {
     ACTION_PROJECT_SESSION_ROW_BASE = 320,
     ACTION_LAUNCH_ROW_BASE = 384,
     ACTION_WIFI_ROW_BASE = 448,
+    ACTION_RESOURCE_TOGGLE_BASE = 512,
 };
 
 typedef enum {
@@ -288,7 +289,10 @@ static uintptr_t s_project_form_back;
 static char s_project_names[PROJECT_ROW_LIMIT][64];
 static int s_project_name_count;
 static lv_obj_t *s_resources_page;
-static lv_obj_t *s_resources_text;
+static lv_obj_t *s_resources_list;
+static lv_obj_t **s_resource_status_labels;
+static lv_obj_t **s_resource_buttons;
+static size_t s_resource_row_count;
 static lv_obj_t *s_sessions;
 static lv_obj_t *s_session_list;
 static lv_obj_t *s_session_context;
@@ -1520,9 +1524,27 @@ static void open_sessions(void)
 
 static void refresh_resources(void)
 {
-    static char status[512];
-    controller_authorization_status(status, sizeof(status));
-    lv_textarea_set_text(s_resources_text, status);
+    size_t count;
+    const board_pin_resource_t *resources = board_pin_resources(&count);
+    for (size_t i = 0; i < count && i < s_resource_row_count; ++i) {
+        int access = 0;
+        bool revoked = false;
+        const char *owner = "idle";
+        esp_err_t ret = controller_authorization_pin_state(resources[i].pin, &access, &revoked, &owner);
+        if (ret != ESP_OK) {
+            lv_label_set_text(s_resource_status_labels[i], "状态读取失败");
+            continue;
+        }
+        const char *authorization = revoked ? "已撤销" : !access ? "未授权" :
+            access == (CONTROLLER_ACCESS_READ | CONTROLLER_ACCESS_WRITE) ? "已授权读写" :
+            access == CONTROLLER_ACCESS_READ ? "已授权读取" : "已授权写入";
+        lv_label_set_text_fmt(s_resource_status_labels[i], "%s · %s", authorization,
+                              !strcmp(owner, "idle") ? "空闲" : owner);
+        lv_obj_set_style_text_color(s_resource_status_labels[i],
+                                    lv_color_hex(revoked ? 0xffb8ba : access ? 0x9fe8c1 : 0xb2c6d4), 0);
+        lv_label_set_text(lv_obj_get_child(s_resource_buttons[i], 0), access ? "撤销" : "授权");
+        app_button_set_role(s_resource_buttons[i], access ? BUTTON_DANGER : BUTTON_NORMAL);
+    }
 }
 
 static void open_resources(void)
@@ -1532,13 +1554,33 @@ static void open_resources(void)
         ui_obj_set_size(app_button(s_resources_page, "谨慎", 16, 112, 35), 144, 48);
         ui_obj_set_size(app_button(s_resources_page, "普通", 168, 112, 36), 144, 48);
         ui_obj_set_size(app_button(s_resources_page, "自主", 320, 112, 37), 144, 48);
-        ui_obj_set_size(app_button(s_resources_page, "授权 GPIO2", 16, 172, 38), 220, 48);
-        ui_obj_set_size(app_button(s_resources_page, "授权 GPIO3", 244, 172, 39), 220, 48);
-        ui_obj_set_size(app_button(s_resources_page, "撤销 GPIO2", 16, 232, 40), 220, 48);
-        ui_obj_set_size(app_button(s_resources_page, "撤销 GPIO3", 244, 232, 41), 220, 48);
-        s_resources_text = lv_textarea_create(s_resources_page);
-        ui_obj_set_size(s_resources_text, 460, 440);
-        ui_obj_set_pos(s_resources_text, 10, 292);
+        s_resources_list = lv_obj_create(s_resources_page);
+        ui_obj_set_size(s_resources_list, 480, 560);
+        ui_obj_set_pos(s_resources_list, 0, 172);
+        lv_obj_set_style_bg_color(s_resources_list, lv_color_hex(0x0d161f), 0);
+        lv_obj_set_style_border_width(s_resources_list, 0, 0);
+        lv_obj_set_style_radius(s_resources_list, 0, 0);
+        lv_obj_set_style_pad_all(s_resources_list, 0, 0);
+        lv_obj_set_scroll_dir(s_resources_list, LV_DIR_VER);
+        s_resource_row_count = 0;
+        const board_pin_resource_t *resources = board_pin_resources(&s_resource_row_count);
+        s_resource_status_labels = heap_caps_calloc(s_resource_row_count, sizeof(*s_resource_status_labels), MALLOC_CAP_SPIRAM);
+        s_resource_buttons = heap_caps_calloc(s_resource_row_count, sizeof(*s_resource_buttons), MALLOC_CAP_SPIRAM);
+        if (!s_resource_status_labels || !s_resource_buttons) {
+            app_label(s_resources_list, "内存不足，无法显示授权列表", 16, 12);
+            s_resource_row_count = 0;
+        }
+        for (size_t i = 0; i < s_resource_row_count; ++i) {
+            char label[64];
+            snprintf(label, sizeof(label), "GPIO%d · %s", resources[i].pin, resources[i].connector);
+            lv_obj_t *title = app_label(s_resources_list, label, 8, i * 64);
+            ui_obj_set_size(title, 320, 24);
+            s_resource_status_labels[i] = app_label(s_resources_list, "", 8, i * 64 + 28);
+            ui_obj_set_size(s_resource_status_labels[i], 320, 28);
+            s_resource_buttons[i] = app_button(s_resources_list, "授权", 348, i * 64 + 4,
+                                                ACTION_RESOURCE_TOGGLE_BASE + i);
+            ui_obj_set_size(s_resource_buttons[i], 108, 48);
+        }
     }
     refresh_resources();
     app_screen_load(s_resources_page);
@@ -1996,7 +2038,7 @@ static void open_hardware(void)
     if (running) {
         lv_label_set_text_fmt(s_hardware_status, "正在运行 · %s\nmain.py · 用户程序\n实际接口占用由运行实例持有",
                               controller_runtime_workspace());
-        char resources[160];
+        char resources[512];
         controller_runtime_resource_status(resources, sizeof(resources));
         lv_label_set_text(s_hardware_resources, resources);
         lv_label_set_text_fmt(lv_obj_get_child(s_hardware_link, 0), "前往「%s」工程设置",
@@ -2004,7 +2046,7 @@ static void open_hardware(void)
         lv_obj_remove_flag(s_hardware_link, LV_OBJ_FLAG_HIDDEN);
     } else {
         lv_label_set_text(s_hardware_status, "没有运行中的程序\n无工程占用\n已清除上一实例的资源信息");
-        lv_label_set_text(s_hardware_resources, "GPIO2 空闲\nGPIO3 空闲\n其他 GPIO · 系统保留");
+        lv_label_set_text(s_hardware_resources, "用户外设全部空闲\n系统资源保持占用\n扩展引脚未配置");
         lv_obj_add_flag(s_hardware_link, LV_OBJ_FLAG_HIDDEN);
     }
     ESP_LOGI(TAG, "Hardware page status refreshed");
@@ -2537,6 +2579,23 @@ static void app_action(lv_event_t *event)
     }
     if (action >= ACTION_WIFI_ROW_BASE && action < ACTION_WIFI_ROW_BASE + s_wifi_name_count) {
         open_wifi_credentials(s_wifi_names[action - ACTION_WIFI_ROW_BASE]);
+        return;
+    }
+    size_t resource_count;
+    const board_pin_resource_t *resource_list = board_pin_resources(&resource_count);
+    if (action >= ACTION_RESOURCE_TOGGLE_BASE && action < ACTION_RESOURCE_TOGGLE_BASE + resource_count) {
+        int pin = resource_list[action - ACTION_RESOURCE_TOGGLE_BASE].pin;
+        int access = 0;
+        bool revoked = false;
+        const char *owner = NULL;
+        ret = controller_authorization_pin_state(pin, &access, &revoked, &owner);
+        if (ret == ESP_OK) {
+            ret = access ? controller_authorization_revoke(pin) : controller_authorization_grant(pin);
+        }
+        if (ret != ESP_OK) {
+            app_log(esp_err_to_name(ret));
+        }
+        refresh_resources();
         return;
     }
     if (action >= ACTION_FILE_ROW_BASE && action < ACTION_FILE_ROW_BASE + s_file_name_count) {
@@ -3075,14 +3134,6 @@ static void app_action(lv_event_t *event)
         case 37:
             ret = controller_authorization_set_level(action - 35);
             break;
-        case 38:
-        case 39:
-            ret = controller_authorization_grant(action - 36);
-            break;
-        case 40:
-        case 41:
-            ret = controller_authorization_revoke(action - 38);
-            break;
         case 42:
             app_screen_load(s_home);
             break;
@@ -3278,7 +3329,7 @@ static void app_action(lv_event_t *event)
     if (s_projects && action >= 26 && action <= 33) {
         refresh_projects();
     }
-    if (s_resources_page && action >= 35 && action <= 41) {
+    if (s_resources_page && action >= 35 && action <= 37) {
         refresh_resources();
     }
     if (s_sessions && action >= 43 && action <= 47) {
@@ -3446,6 +3497,61 @@ esp_err_t app_ui_test_open_page(const char *page)
     } else if (!strcmp(page, "PROJECT_SETTINGS_RETURN")) {
         open_project_settings(true);
         lv_obj_send_event(s_project_settings_return, LV_EVENT_CLICKED, NULL);
+    } else if (!strcmp(page, "RESOURCES")) {
+        open_resources();
+    } else if (!strcmp(page, "RESOURCE_TOGGLE_TEST")) {
+        open_resources();
+        if (!s_resource_row_count) {
+            ret = ESP_ERR_INVALID_STATE;
+        } else {
+            size_t resource_count = 0;
+            int pin = board_pin_resources(&resource_count)[0].pin;
+            int before = 0;
+            int after = 0;
+            bool revoked = false;
+            const char *owner = NULL;
+            ret = controller_authorization_pin_state(pin, &before, &revoked, &owner);
+            lv_obj_send_event(s_resource_buttons[0], LV_EVENT_CLICKED, NULL);
+            if (ret == ESP_OK) {
+                ret = controller_authorization_pin_state(pin, &after, &revoked, &owner);
+            }
+            if (ret == ESP_OK && ((before && after) || (!before && !after))) {
+                ret = ESP_FAIL;
+            }
+            lv_obj_send_event(s_resource_buttons[0], LV_EVENT_CLICKED, NULL);
+            int restored = 0;
+            if (controller_authorization_pin_state(pin, &restored, &revoked, &owner) != ESP_OK || restored != before) {
+                ret = ESP_FAIL;
+            }
+            ESP_LOGI(TAG, "Resource toggle before=%d after=%d restored=%d", before, after, restored);
+        }
+    } else if (!strcmp(page, "SESSION_OPEN_ALL_TEST")) {
+        char original[41];
+        snprintf(original, sizeof(original), "%s", agent_session_id());
+        open_sessions();
+        int count = s_session_name_count;
+        for (int i = 0; ret == ESP_OK && i < count; ++i) {
+            open_sessions();
+            lv_obj_t *row = lv_obj_get_child(s_session_list, i);
+            if (!row) {
+                ret = ESP_FAIL;
+                break;
+            }
+            lv_obj_send_event(row, LV_EVENT_CLICKED, NULL);
+            lv_obj_send_event(s_session_history_button, LV_EVENT_CLICKED, NULL);
+            if (lv_screen_active() != s_chat) {
+                ESP_LOGW(TAG, "Session open failed index=%d id=%s agent_state=%d", i, s_session_selected, agent_state());
+                ret = ESP_FAIL;
+            }
+        }
+        if (agent_switch_session(original) == ESP_OK) {
+            snprintf(s_session_selected, sizeof(s_session_selected), "%s", original);
+            open_sessions();
+        } else {
+            ESP_LOGI(TAG, "Original session is not in this workspace; keeping the restored current session");
+            open_sessions();
+        }
+        ESP_LOGI(TAG, "Session open all count=%d result=%s", count, esp_err_to_name(ret));
     } else if (!strcmp(page, "PANEL_SHOW")) {
         ret = app_ui_panel_show();
     } else if (!strcmp(page, "PANEL_RETURN_CLICK")) {
