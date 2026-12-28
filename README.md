@@ -2,6 +2,8 @@
 
 > **把 AI 编程工作台装进一块开发板：说出需求，让设备协助写代码、跑测试、看报错，再把成果变成可以长期独立运行的触屏控制应用。**
 
+视频：www.bilibili.com/video/BV11Y2FzCETQ/
+
 基于 **ESP32-P4 + ESP32-C6** 的触屏 AI 与 MicroPython 控制器。本仓库是 **0.1.0 早期预览版**，当前适配 JC4880P443C_I_W V3 开发板。
 
 系统将 **Agent Harness、MicroPython 解释器、工程与文件管理系统集成到 P4 本地运行**。云端模型负责推理，P4 负责工具调度、文件读写、程序执行和状态管理，C6 通过 ESP-Hosted 提供 Wi-Fi 协处理。
